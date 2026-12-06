@@ -38,6 +38,7 @@ import {
   CreateRepaymentDto,
   CreateStarredTransactionDto,
   CreateTransferDto,
+  DeleteAccountDto,
   ImportRecurringTransactionsDto,
   TransactionDto,
   UpdateBankAccountDto,
@@ -925,6 +926,23 @@ export class ExpensifyController {
     } catch (error) {
       console.log(error);
       return res.status(400).json({ error: error.message });
+    }
+  }
+  // POST (not DELETE) so the password travels in a normal JSON body.
+  // Tight limit: each attempt is a password guess.
+  @Post('account/delete')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async deleteAccount(
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+    @Body() body: DeleteAccountDto,
+  ) {
+    try {
+      const result = await this.expensifyService.deleteAccount(req.user.exp_us_id, body.password);
+      return res.status(200).json(result);
+    } catch (error) {
+      const status = error instanceof HttpException ? error.getStatus() : 500;
+      return res.status(status).json({ error: error.message });
     }
   }
   @Delete('profile/image')

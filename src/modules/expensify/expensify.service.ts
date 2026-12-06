@@ -2,6 +2,7 @@
 import { Injectable, HttpException, HttpStatus, BadRequestException } from '@nestjs/common';
 import moment from 'moment';
 import { createHash } from 'crypto';
+import * as bcrypt from 'bcrypt';
 import { StatementData, StatementTransaction } from './statement/monthly-statement.pdf';
 
 import {
@@ -797,11 +798,47 @@ export class ExpensifyService {
 
   async removeProfileImage(id: string) {
     const user = await this.usersRepository.getOne({ user_id: id });
-    if (user?.exp_us_profile_url) {
-      await this.storageService.deleteProfileImage(user.exp_us_profile_url);
-    }
+    const previousProfileUrl = user?.exp_us_profile_url;
+
+    // Clear the record first: removing the photo must not depend on the storage
+    // provider. Deleting the file is best-effort clean-up (as in uploadProfileImage) -
+    // a failure only leaves an orphaned file, never a photo the user can't remove.
     await this.usersRepository.updateUser({ exp_us_profile_url: null }, { exp_user_id: id });
+    if (previousProfileUrl) {
+      await this.storageService.deleteProfileImage(previousProfileUrl).catch((e) => {
+        console.warn('Profile image file cleanup failed', e?.message ?? e);
+      });
+    }
+
     return this.fetchProfile(id);
+  }
+
+  /**
+   * Permanently deletes the account and all of its data. The password is
+   * checked again so a stolen or left-open session can't wipe the account.
+   */
+  async deleteAccount(id: string, password: string) {
+    const user = await this.usersRepository.getOne({ user_id: id });
+    if (!user) throw new HttpException('Account not found', HttpStatus.NOT_FOUND);
+    if (user.exp_us_password_hash) {
+      const isMatch = await bcrypt.compare(password ?? '', user.exp_us_password_hash);
+      // 400, not 401: the app treats 401 as an expired session and would try to
+      // refresh / sign out instead of showing "Incorrect password".
+      if (!isMatch) throw new HttpException('Incorrect password', HttpStatus.BAD_REQUEST);
+    }
+
+    const fileUrls = await this.usersRepository.deleteUserAndData(id);
+
+    // Best-effort, after the data is gone: a storage failure leaves only an
+    // orphaned file and must not undo or block the deletion.
+    await Promise.all(
+      fileUrls.map((url) =>
+        this.storageService.deleteTransactionAttachment(url).catch((e) => {
+          console.warn('Account deletion: file cleanup failed', e?.message ?? e);
+        }),
+      ),
+    );
+    return { message: 'Account deleted' };
   }
 
   async uploadTransactionAttachment(userId: string, fileBase64: string) {

@@ -365,3 +365,9 @@ export class CreateGoalContributionDto {
   @IsString()
   exp_gc_note?: string | null;
 }
+
+export class DeleteAccountDto {
+  @IsString()
+  @IsNotEmpty()
+  password: string;
+}
