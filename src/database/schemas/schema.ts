@@ -24,6 +24,9 @@ export const expensifyUsers = pgTable('exp_users', {
   exp_us_profile_url: text('exp_us_profile_url'),
   exp_us_password_hash: text('exp_us_password_hash'),
   exp_us_email_verified: boolean('exp_us_email_verified').notNull().default(false),
+  // false only for users who signed up after first-run onboarding existed;
+  // the migration marks every earlier user as already onboarded.
+  exp_us_onboarded: boolean('exp_us_onboarded').notNull().default(false),
   exp_us_otp_code_hash: text('exp_us_otp_code_hash'),
   exp_us_otp_purpose: varchar('exp_us_otp_purpose', { length: 32 }),
   exp_us_otp_expires_at: timestamp('exp_us_otp_expires_at', {

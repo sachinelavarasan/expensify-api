@@ -742,8 +742,22 @@ export class ExpensifyService {
       throw new HttpException(e.message, HttpStatus.BAD_REQUEST);
     }
   }
-  async changeSettings(exp_us_id: string, dto: SelectExpensifyUser) {
-    await this.updatePreference(exp_us_id, dto);
+  async changeSettings(exp_us_id: string, dto: Partial<SelectExpensifyUser>) {
+    // Only user preferences may be changed here - never auth fields such as
+    // the password hash or email-verified flag. Unknown fields are dropped
+    // rather than rejected so older app versions keep working.
+    const allowed = [
+      'exp_us_currency',
+      'exp_us_default_transaction',
+      'exp_us_default_grouping',
+      'exp_us_onboarded',
+    ] as const;
+    const changes: Partial<SelectExpensifyUser> = {};
+    for (const key of allowed) {
+      if (dto?.[key] !== undefined) (changes as any)[key] = dto[key];
+    }
+    if (Object.keys(changes).length === 0) return;
+    await this.updatePreference(exp_us_id, changes);
   }
   async fetchProfile(id: string) {
     try {
