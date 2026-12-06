@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -43,6 +44,7 @@ import {
 } from './dto/auth.dto';
 import * as ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
+import { renderMonthlyStatement } from './statement/monthly-statement.pdf';
 import moment from 'moment';
 import { Throttle } from '@nestjs/throttler';
 import { normalizeTransactionTitle } from '../../common/utils/normalize-title.util';
@@ -399,6 +401,52 @@ export class ExpensifyController {
     return this.expensifyService.deleteCategory(id, exp_us_id, body?.targetCategoryId);
   }
 
+  @Get('ai/monthly-summary')
+  async getAiMonthlySummary(@Req() req: ExpressWithUser, @Query('month') month?: string) {
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException('month must be in YYYY-MM format');
+    }
+    return this.expensifyService.getAiMonthlySummary(req.user.exp_us_id, month);
+  }
+
+  @Post('ai/monthly-summary')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async generateAiMonthlySummary(
+    @Req() req: ExpressWithUser,
+    @Body() body: { month?: string; currency?: string },
+  ) {
+    const month = body?.month;
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException('month must be in YYYY-MM format');
+    }
+    if (month > moment().format('YYYY-MM')) {
+      throw new BadRequestException('month cannot be in the future');
+    }
+    return this.expensifyService.generateAiMonthlySummary(
+      req.user.exp_us_id,
+      month,
+      typeof body?.currency === 'string' ? body.currency : undefined,
+    );
+  }
+
+  @Post('ai/parse-transaction')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async parseQuickAdd(
+    @Req() req: ExpressWithUser,
+    @Body() body: { text?: string; today?: string },
+  ) {
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (text.length < 3 || text.length > 200) {
+      throw new BadRequestException('Text must be 3 to 200 characters');
+    }
+    // The phone's local date, so "yesterday" means the user's yesterday.
+    const today =
+      typeof body?.today === 'string' && moment(body.today, 'YYYY-MM-DD', true).isValid()
+        ? body.today
+        : moment().format('YYYY-MM-DD');
+    return this.expensifyService.parseQuickAdd(req.user.exp_us_id, text, today);
+  }
+
   @Post('ai/suggest-category')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async suggestCategory(
@@ -753,6 +801,33 @@ export class ExpensifyController {
 
     doc.end();
   }
+  // Monthly statement (summary, accounts, categories vs budget, transactions).
+  // Read-only; separate from export-pdf, which stays a plain transaction table.
+  @Get('statement-pdf')
+  async exportMonthlyStatement(@Req() req: ExpressWithUser, @Res() res: Express.Response) {
+    const {
+      user: { exp_us_id },
+      query,
+    } = req;
+    const { month } = query as { month?: string };
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      return res.status(400).json({ error: 'month must be in YYYY-MM format' });
+    }
+    try {
+      const data = await this.expensifyService.getMonthlyStatement(exp_us_id, month);
+      const doc = renderMonthlyStatement(data);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="expensify-statement-${month}.pdf"`,
+      );
+      doc.pipe(res);
+      doc.end();
+    } catch (error) {
+      console.error(error);
+      return res.status(500).json({ error: 'Could not generate the statement' });
+    }
+  }
   @Post('enable-notification')
   async enablePush(
     @Body() body: { token: string },
@@ -954,14 +1029,36 @@ export class ExpensifyController {
       .map((r) => ({ ...r, errors: r.errors.join(', ') }));
     // console.log(invalidRows);
 
+    // Merchant cleanup: rules + (for still-noisy bank text only) one batched,
+    // cached Gemini call. Fails soft to the rule-cleaned title.
+    const cleanTitles = await this.expensifyService.cleanMerchantTitles(
+      req.user.exp_us_id,
+      processed.filter((r) => r.status === 'valid').map((r) => r.title),
+    );
+
     const validRows = processed
       .filter((r) => r.status === 'valid')
-      .map((r) => ({ ...r, errors: '' }));
+      .map((r) => {
+        const cleaned = cleanTitles.get(r.title);
+        if (!cleaned || cleaned === r.title.trim()) {
+          return { ...r, errors: '', original_title: null as string | null };
+        }
+        return {
+          ...r,
+          title: cleaned,
+          // Keep the bank's original text (UPI ref etc.) where nothing else is.
+          note: r.note || r.title,
+          original_title: r.title as string | null,
+          errors: '',
+        };
+      });
     // console.log(validRows);
 
     const dupCandidates = validRows.map((r) => ({
       dupDate: moment(r.date, 'DD/MM/YYYY HH:mm').format('YYYY-MM-DD'),
       dupTitle: normalizeTransactionTitle(r.title),
+      // Rows imported before cleanup existed were saved with the raw title.
+      rawDupTitle: r.original_title ? normalizeTransactionTitle(r.original_title) : null,
     }));
 
     const existingTransactions = await this.expensifyService.findPotentialDuplicates(
@@ -987,13 +1084,14 @@ export class ExpensifyController {
       [];
 
     validRows.forEach((row, idx) => {
-      const { dupDate, dupTitle } = dupCandidates[idx];
-      const match = existingTransactions.find(
-        (tx) =>
-          tx.exp_ts_date === dupDate &&
-          Number(tx.exp_ts_amount) === Number(row.amount) &&
-          normalizeTransactionTitle(tx.exp_ts_title) === dupTitle,
-      );
+      const { dupDate, dupTitle, rawDupTitle } = dupCandidates[idx];
+      const match = existingTransactions.find((tx) => {
+        if (tx.exp_ts_date !== dupDate || Number(tx.exp_ts_amount) !== Number(row.amount)) {
+          return false;
+        }
+        const existingTitle = normalizeTransactionTitle(tx.exp_ts_title);
+        return existingTitle === dupTitle || (!!rawDupTitle && existingTitle === rawDupTitle);
+      });
 
       if (match) {
         possibleDuplicates.push({

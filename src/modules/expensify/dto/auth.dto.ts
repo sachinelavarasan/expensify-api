@@ -118,11 +118,13 @@ export class CreateBudgetDto {
   exp_bg_category_id: string;
   exp_bg_amount: number;
   exp_bg_date: string;
+  exp_bg_rollover?: boolean;
 }
 
 export class UpdateBudgetDto {
   exp_bg_id: string;
   exp_bg_amount: number;
+  exp_bg_rollover?: boolean;
 }
 
 export class CopyPreviousMonthBudgetsDto {

@@ -16,6 +16,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import moment from 'moment';
 
 import { DB } from '../database.constants';
 import { Database } from '../types/Database';
@@ -670,26 +671,15 @@ export class ExpensifyTransactionsRepository {
       .offset(offset);
   }
 
-  async getTransactionCountForAccount(userId: string, accountId: string): Promise<number> {
-    const [row] = await this.dbObject.db
-      .select({ count: sql<number>`count(*)` })
-      .from(expTransactions)
-      .where(
-        and(
-          eq(expTransactions.exp_ts_user_id, userId),
-          eq(expTransactions.exp_ts_bank_account_id, accountId),
-          isNull(expTransactions.exp_ts_deleted_at),
-        ),
-      );
-    return Number(row?.count ?? 0);
-  }
-
-  async getIncomeExpenseTotalsForAccount(
+  // Count + income + expense for one account in a single scan (account
+  // detail header). Served by exp_transactions_account_date_idx.
+  async getAccountTotals(
     userId: string,
     accountId: string,
-  ): Promise<{ income: number; expense: number }> {
+  ): Promise<{ count: number; income: number; expense: number }> {
     const [row] = await this.dbObject.db
       .select({
+        count: sql<number>`count(*)`,
         income: sql<string>`coalesce(sum(case when ${expTransactions.exp_ts_transaction_type} = 2 then ${expTransactions.exp_ts_amount}::numeric else 0 end), 0)`,
         expense: sql<string>`coalesce(sum(case when ${expTransactions.exp_ts_transaction_type} = 1 then ${expTransactions.exp_ts_amount}::numeric else 0 end), 0)`,
       })
@@ -701,7 +691,11 @@ export class ExpensifyTransactionsRepository {
           isNull(expTransactions.exp_ts_deleted_at),
         ),
       );
-    return { income: Number(row?.income ?? 0), expense: Number(row?.expense ?? 0) };
+    return {
+      count: Number(row?.count ?? 0),
+      income: Number(row?.income ?? 0),
+      expense: Number(row?.expense ?? 0),
+    };
   }
 
   // A transfer's balance reversal depends on the direction of that specific
@@ -1117,6 +1111,7 @@ export class ExpensifyTransactionsRepository {
         exp_bg_id: expBudgets.exp_bg_id,
         exp_bg_category_id: expBudgets.exp_bg_category_id,
         exp_bg_amount: expBudgets.exp_bg_amount,
+        exp_bg_rollover: expBudgets.exp_bg_rollover,
       })
       .from(expBudgets)
       .where(
@@ -1126,6 +1121,11 @@ export class ExpensifyTransactionsRepository {
           lt(expBudgets.exp_bg_date, args.endDate),
         ),
       );
+    const carryOverByCategory = await this.computeBudgetCarryOver(
+      userId,
+      args.startDate,
+      budgets.filter((b) => b.exp_bg_rollover).map((b) => b.exp_bg_category_id),
+    );
     const allCategories = await this.dbObject.db
       .select({
         exp_tc_id: expTransactionCategories.exp_tc_id,
@@ -1150,11 +1150,12 @@ export class ExpensifyTransactionsRepository {
           acc[b.exp_bg_category_id] = {
             exp_bg_id: b.exp_bg_id,
             exp_bg_amount: parseFloat(b.exp_bg_amount),
+            exp_bg_rollover: b.exp_bg_rollover,
           };
         }
         return acc;
       },
-      {} as Record<string, { exp_bg_id: string; exp_bg_amount: number }>,
+      {} as Record<string, { exp_bg_id: string; exp_bg_amount: number; exp_bg_rollover: boolean }>,
     );
     const transactionGroups = transactions.reduce(
       (acc, item) => {
@@ -1185,7 +1186,12 @@ export class ExpensifyTransactionsRepository {
       const transactionCount = txGroup?.transactionCount || 0;
       const transactions = txGroup?.transactions || [];
 
-      const budgetAmount = budget ? budget.exp_bg_amount : 0;
+      // budgetAmount is the *effective* limit (base + rolled-over amount) so
+      // existing clients' progress/remaining/alerts include rollover as-is;
+      // baseBudgetAmount is what the user actually set (use it when editing).
+      const baseBudgetAmount = budget ? budget.exp_bg_amount : 0;
+      const carryOver = budget?.exp_bg_rollover ? (carryOverByCategory.get(cat.exp_tc_id) ?? 0) : 0;
+      const budgetAmount = baseBudgetAmount + carryOver;
       const remainingBudget = budgetAmount - totalAmount;
 
       return {
@@ -1198,11 +1204,143 @@ export class ExpensifyTransactionsRepository {
         transactionCount,
         exp_bg_id: budget ? budget.exp_bg_id : null,
         budgetAmount,
+        baseBudgetAmount,
+        carryOver,
+        rollover: budget?.exp_bg_rollover ?? false,
         remainingBudget,
       };
     });
 
     return result;
+  }
+
+  /**
+   * Unspent budget carried into the month starting at `monthStart`, per
+   * category, for categories whose budget that month has rollover on.
+   *
+   * Walks the last 12 months oldest-first. For each month that has a budget
+   * row: available = amount + carry-in, where carry-in is
+   * max(0, previous month's available - previous month's spend) if this
+   * month's row has rollover on and the previous month had a budget row,
+   * else 0. So it compounds across consecutive rollover months, resets on a
+   * gap or a month with rollover off, and only carries unspent money -
+   * overspending never reduces the next month.
+   */
+  private async computeBudgetCarryOver(
+    userId: string,
+    monthStart: string,
+    categoryIds: string[],
+  ): Promise<Map<string, number>> {
+    const carry = new Map<string, number>();
+    if (!monthStart || categoryIds.length === 0) return carry;
+
+    const LOOKBACK_MONTHS = 12;
+    const start = moment(monthStart).startOf('month');
+    const windowStart = start.clone().subtract(LOOKBACK_MONTHS, 'months').format('YYYY-MM-DD');
+    const windowEnd = start.format('YYYY-MM-DD');
+
+    const pastBudgets = await this.dbObject.db
+      .select({
+        categoryId: expBudgets.exp_bg_category_id,
+        date: expBudgets.exp_bg_date,
+        amount: expBudgets.exp_bg_amount,
+        rollover: expBudgets.exp_bg_rollover,
+      })
+      .from(expBudgets)
+      .where(
+        and(
+          eq(expBudgets.exp_bg_user_id, userId),
+          inArray(expBudgets.exp_bg_category_id, categoryIds),
+          gte(expBudgets.exp_bg_date, windowStart),
+          lt(expBudgets.exp_bg_date, windowEnd),
+        ),
+      );
+    if (pastBudgets.length === 0) return carry;
+
+    const spentRows = await this.dbObject.db.execute(sql`
+      SELECT exp_ts_category AS category_id,
+             to_char(exp_ts_date, 'YYYY-MM') AS month,
+             SUM(exp_ts_amount::numeric) AS spent
+      FROM exp_transactions
+      WHERE exp_ts_user_id = ${userId}
+        AND exp_ts_transaction_type = 1
+        AND exp_ts_deleted_at IS NULL
+        AND exp_ts_date >= ${windowStart}
+        AND exp_ts_date < ${windowEnd}
+        AND exp_ts_category IN (${sql.join(
+          categoryIds.map((id) => sql`${id}`),
+          sql`, `,
+        )})
+      GROUP BY exp_ts_category, month
+    `);
+    const spent = new Map<string, number>();
+    for (const row of spentRows.rows as { category_id: string; month: string; spent: string }[]) {
+      spent.set(`${row.category_id}:${row.month}`, parseFloat(row.spent) || 0);
+    }
+
+    const budgetByKey = new Map<string, { amount: number; rollover: boolean }>();
+    for (const b of pastBudgets) {
+      budgetByKey.set(`${b.categoryId}:${moment(b.date).format('YYYY-MM')}`, {
+        amount: parseFloat(b.amount) || 0,
+        rollover: b.rollover,
+      });
+    }
+
+    const months = Array.from({ length: LOOKBACK_MONTHS }, (_, i) =>
+      start
+        .clone()
+        .subtract(LOOKBACK_MONTHS - i, 'months')
+        .format('YYYY-MM'),
+    );
+
+    for (const categoryId of categoryIds) {
+      // Leftover of the previous month in the walk; null = no budget that month.
+      let leftover: number | null = null;
+      for (const month of months) {
+        const row = budgetByKey.get(`${categoryId}:${month}`);
+        if (!row) {
+          leftover = null;
+          continue;
+        }
+        const carryIn = row.rollover && leftover !== null ? Math.max(0, leftover) : 0;
+        const available = row.amount + carryIn;
+        leftover = available - (spent.get(`${categoryId}:${month}`) ?? 0);
+      }
+      // The current month's row has rollover on (that's why it's in categoryIds).
+      carry.set(categoryId, leftover !== null ? Math.max(0, leftover) : 0);
+    }
+    return carry;
+  }
+
+  /**
+   * Net balance movement per account for transactions dated on/after `since`
+   * (not trashed). Same in/out rule as isOutflow(): expenses and outgoing
+   * transfer legs reduce the balance, everything else increases it. Used to
+   * roll an account's live balance back to a past date (monthly statement).
+   * Read-only.
+   */
+  async getNetByAccountSince(userId: string, since: string) {
+    const results = await this.dbObject.db.execute(sql`
+      SELECT exp_ts_bank_account_id AS account_id,
+             SUM(
+               CASE
+                 WHEN exp_ts_transaction_type = 1
+                   OR (exp_ts_transaction_type = 3 AND exp_ts_transfer_direction = 'out')
+                 THEN -exp_ts_amount::numeric
+                 ELSE exp_ts_amount::numeric
+               END
+             ) AS net
+      FROM exp_transactions
+      WHERE exp_ts_user_id = ${userId}
+        AND exp_ts_deleted_at IS NULL
+        AND exp_ts_date >= ${since}
+      GROUP BY exp_ts_bank_account_id
+    `);
+    const net = new Map<string, number>();
+    for (const row of results.rows as { account_id: string; net: string }[]) {
+      net.set(row.account_id, parseFloat(row.net) || 0);
+    }
+    return net;
   }
 
   async getMonthlyTrend(userId: string, startDate: string) {

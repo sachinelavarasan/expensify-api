@@ -174,14 +174,11 @@ export class ExpensifyBankAccountRepository {
   async getAccountSummary(accountId: string, userId: string) {
     const account = await this.getOwnedAccountOrThrow(accountId, userId);
 
-    const [totalTransactionCount, totals] = await Promise.all([
-      this.expensifyTransactionsRepository.getTransactionCountForAccount(userId, accountId),
-      this.expensifyTransactionsRepository.getIncomeExpenseTotalsForAccount(userId, accountId),
-    ]);
+    const totals = await this.expensifyTransactionsRepository.getAccountTotals(userId, accountId);
 
     return {
       ...account,
-      totalTransactionCount,
+      totalTransactionCount: totals.count,
       totalIncome: totals.income,
       totalExpense: totals.expense,
     };

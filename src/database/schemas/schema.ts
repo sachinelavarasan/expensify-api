@@ -9,6 +9,7 @@ import {
   boolean,
   date,
   integer,
+  primaryKey,
 } from 'drizzle-orm/pg-core';
 
 export const expensifyUsers = pgTable('exp_users', {
@@ -226,6 +227,9 @@ export const expBudgets = pgTable('exp_budgets', {
     .notNull()
     .references(() => expTransactionCategories.exp_tc_id, { onDelete: 'cascade' }),
   exp_bg_date: date('exp_bg_date').notNull(),
+  // Carry last month's unspent amount into this month's budget (see
+  // ExpensifyTransactionsRepository.computeBudgetCarryOver).
+  exp_bg_rollover: boolean('exp_bg_rollover').notNull().default(false),
   exp_bg_created_at: timestamp('exp_bg_created_at').defaultNow().notNull(),
   exp_bg_updated_at: timestamp('exp_bg_updated_at').defaultNow().notNull(),
 });
@@ -307,3 +311,45 @@ export const expDebtRepayments = pgTable('exp_debt_repayments', {
 
 export type InsertExpensifyDebtRepayments = InferInsertModel<typeof expDebtRepayments>;
 export type SelectExpensifyDebtRepayments = InferSelectModel<typeof expDebtRepayments>;
+
+// Per-user cache of AI merchant cleanup: raw imported title -> cleaned name.
+// Lets a re-import of the same bank statement cost zero Gemini calls.
+export const expMerchantAliases = pgTable(
+  'exp_merchant_aliases',
+  {
+    exp_ma_user_id: uuid('exp_ma_user_id')
+      .notNull()
+      .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
+    exp_ma_raw: text('exp_ma_raw').notNull(),
+    exp_ma_clean: text('exp_ma_clean').notNull(),
+    exp_ma_created_at: timestamp('exp_ma_created_at', { mode: 'string' })
+      .notNull()
+      .default(sql`now()`),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.exp_ma_user_id, table.exp_ma_raw] }),
+  }),
+);
+
+export type SelectExpensifyMerchantAlias = InferSelectModel<typeof expMerchantAliases>;
+
+// Cached AI monthly summary per user + month. `exp_ais_data_hash` fingerprints
+// the numbers the text was written from; a regenerate request with unchanged
+// numbers returns this row instead of calling Gemini again.
+export const expAiSummaries = pgTable(
+  'exp_ai_summaries',
+  {
+    exp_ais_user_id: uuid('exp_ais_user_id')
+      .notNull()
+      .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
+    exp_ais_month: varchar('exp_ais_month', { length: 7 }).notNull(),
+    exp_ais_data_hash: varchar('exp_ais_data_hash', { length: 64 }).notNull(),
+    exp_ais_summary: text('exp_ais_summary').notNull(),
+    exp_ais_created_at: timestamp('exp_ais_created_at', { mode: 'string' })
+      .notNull()
+      .default(sql`now()`),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.exp_ais_user_id, table.exp_ais_month] }),
+  }),
+);

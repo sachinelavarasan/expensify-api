@@ -15,6 +15,7 @@ Brainstormed feature ideas for Expensify, split into AI-powered (via Gemini API)
 - **Steps:** Capture/pick image → upload to backend → backend sends image to Gemini vision → parse structured JSON (amount, merchant, date) → return to app → pre-fill form fields for user to confirm/edit.
 
 ### 3. Natural-language quick-add — Effort: M
+- **Status:** ✅ SHIPPED 2026-12-06 — Quick add card on the Insights tab. `POST expensify/ai/parse-transaction` (10/min): one JSON-mode Gemini call per explicit submit; amount/type/date/title validated server-side, category/account ids must be the user's own; never saves — opens the add form via the existing `prefill` param (now with `date`). Same text resubmitted reuses the last answer.
 - **Goal:** Parse free text like "coffee 4.50 yesterday" into structured transaction fields.
 - **Touches:** New quick-add field on `transaction.tsx` or dashboard; `hooks/useAIQuickAdd.ts`.
 - **Steps:** Send raw text to Gemini with a strict JSON-output prompt (amount/date/description/category) → validate shape → prefill form → user confirms before save.
@@ -25,6 +26,7 @@ Brainstormed feature ideas for Expensify, split into AI-powered (via Gemini API)
 - **Steps:** New chat UI (message list + input) → on send, package relevant transaction/stat summaries as context → call Gemini → stream/return answer → render as chat bubble.
 
 ### 5. AI-generated monthly summary — Effort: M
+- **Status:** ✅ SHIPPED 2026-12-06 — new **Insights** tab (5th tab, home for all standalone AI features). Server builds a numbers-only snapshot from `getMonthlyStatement` + previous-month categories, generates only on explicit tap, caches per user+month in `exp_ai_summaries` (migration 0013) with a data hash so unchanged months never re-call Gemini. GET reads cache only.
 - **Goal:** Plain-language narrative recap ("You spent 20% more on dining this month...").
 - **Touches:** `export-transactions.tsx` or `dashboard/stats.tsx`; new `hooks/useAISummary.ts`.
 - **Steps:** Aggregate month-over-month category totals client-side → send compact JSON summary (not raw transactions) to Gemini → render returned narrative text in a card.
@@ -50,6 +52,7 @@ Brainstormed feature ideas for Expensify, split into AI-powered (via Gemini API)
 - **Steps:** Run the cheap rule-based pass first (Part B #8/#9) → for ambiguous/borderline cases only, send the small candidate set to Gemini to confirm match — keeps API calls low.
 
 ### 10. Smarter merchant name cleanup (AI-assisted) — Effort: S
+- **Status:** ✅ SHIPPED 2026-12-06 — import-data only. Rules extended for Indian bank text (UPI narrations, masked cards); still-noisy titles (`isNoisyTitle`) go to ONE batched JSON Gemini call per import (max 40), cached per user in `exp_merchant_aliases` (migration 0012). Original bank text kept in the note when empty; app shows "was: …" in the import preview.
 - **Goal:** Normalize merchant strings regex can't anticipate.
 - **Touches:** Transaction entry/import pipeline.
 - **Steps:** Try the static lookup/regex table first (Part B #7); only fall back to a Gemini call for unmatched/unusual strings, caching results per unique raw string to avoid repeat calls.
