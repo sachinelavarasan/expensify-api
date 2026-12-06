@@ -118,11 +118,13 @@ export class CreateBudgetDto {
   exp_bg_category_id: string;
   exp_bg_amount: number;
   exp_bg_date: string;
+  exp_bg_rollover?: boolean;
 }
 
 export class UpdateBudgetDto {
   exp_bg_id: string;
   exp_bg_amount: number;
+  exp_bg_rollover?: boolean;
 }
 
 export class CopyPreviousMonthBudgetsDto {
@@ -241,10 +243,29 @@ export class CreateDebtDto {
 }
 
 export class UpdateDebtDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
   exp_dt_person_name?: string;
+
+  @IsOptional()
+  @Matches(/^(owed_to_me|owed_by_me)$/, {
+    message: 'Direction must be owed_to_me or owed_by_me',
+  })
   exp_dt_direction?: 'owed_to_me' | 'owed_by_me';
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d+(\.\d{1,2})?$/, { message: 'Amount must be a valid number string' })
   exp_dt_amount?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Date must be in YYYY-MM-DD format' })
   exp_dt_due_date?: string | null;
+
+  @IsOptional()
+  @IsString()
   exp_dt_note?: string | null;
 }
 
@@ -262,4 +283,91 @@ export class CreateRepaymentDto {
   @IsOptional()
   @IsString()
   exp_dr_note?: string | null;
+}
+
+const AMOUNT_PATTERN = /^\d+(\.\d{1,2})?$/;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export class CreateGoalDto {
+  @IsString()
+  @IsNotEmpty()
+  exp_gl_name!: string;
+
+  @IsString()
+  @Matches(AMOUNT_PATTERN, { message: 'Target amount must be a valid number string' })
+  exp_gl_target_amount!: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(DATE_PATTERN, { message: 'Date must be in YYYY-MM-DD format' })
+  exp_gl_target_date?: string | null;
+
+  @IsOptional()
+  @IsString()
+  exp_gl_icon?: string | null;
+
+  @IsOptional()
+  @IsString()
+  exp_gl_color?: string | null;
+
+  @IsOptional()
+  @IsString()
+  exp_gl_note?: string | null;
+
+  // Set by the controller from the auth token, never from the body.
+  exp_gl_user_id?: string;
+}
+
+export class UpdateGoalDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  exp_gl_name?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(AMOUNT_PATTERN, { message: 'Target amount must be a valid number string' })
+  exp_gl_target_amount?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(DATE_PATTERN, { message: 'Date must be in YYYY-MM-DD format' })
+  exp_gl_target_date?: string | null;
+
+  @IsOptional()
+  @IsString()
+  exp_gl_icon?: string | null;
+
+  @IsOptional()
+  @IsString()
+  exp_gl_color?: string | null;
+
+  @IsOptional()
+  @IsString()
+  exp_gl_note?: string | null;
+}
+
+export class CreateGoalContributionDto {
+  // Negative = withdrawal from the goal.
+  @IsString()
+  @Matches(/^-?\d+(\.\d{1,2})?$/, { message: 'Amount must be a valid number string' })
+  exp_gc_amount!: string;
+
+  @IsString()
+  @Matches(DATE_PATTERN, { message: 'Date must be in YYYY-MM-DD format' })
+  exp_gc_date!: string;
+
+  @IsOptional()
+  @IsString()
+  exp_gc_account_id?: string | null;
+
+  @IsOptional()
+  @IsString()
+  exp_gc_note?: string | null;
+}
+
+export class DeleteAccountDto {
+  @IsString()
+  @IsNotEmpty()
+  password: string;
 }

@@ -71,6 +71,41 @@
       "when": 1788597814264,
       "tag": "0009_opposite_sunfire",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796538308004,
+      "tag": "0010_add_budget_rollover",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796540967966,
+      "tag": "0011_add_account_detail_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796542027441,
+      "tag": "0012_add_merchant_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796542369457,
+      "tag": "0013_add_ai_summaries",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796549665008,
+      "tag": "0014_add_savings_goals",
+      "breakpoints": true
     }
   ]
 }
