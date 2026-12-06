@@ -144,68 +144,71 @@ export class ExpensifyTransactionsRepository {
     const isStarred = data.exp_st_id;
     delete data.exp_st_id;
 
-    const selectedAcc = await this.dbObject.db.query.expBankAccounts.findFirst({
-      where: (expBankAccounts, { eq, and }) =>
-        and(
-          eq(expBankAccounts.exp_ba_id, data.exp_ts_bank_account_id),
-          eq(expBankAccounts.exp_ba_user_id, data.exp_ts_user_id),
-          eq(expBankAccounts.exp_ba_is_active, 1),
-        ),
-    });
-
-    if (!selectedAcc) {
-      throw new Error('The selected bank account is not active or not found');
-    }
-
-    // Step 2: Parse amount and balances
-    const currentBalance = parseFloat(selectedAcc.exp_ba_balance) || 0;
+    // Validate before opening the transaction - these need no DB access.
     const transactionAmount = parseFloat(data.exp_ts_amount) || 0;
-
     if (isNaN(transactionAmount)) {
       throw new Error('Invalid transaction amount');
     }
-
-    // Step 3: Compute new balance based on transaction type
-    let newBalance = currentBalance;
-
-    if (data.exp_tt_id === 1) {
-      newBalance = currentBalance - transactionAmount;
-    } else if (data.exp_tt_id === 2) {
-      newBalance = currentBalance + transactionAmount;
-    } else {
+    if (data.exp_tt_id !== 1 && data.exp_tt_id !== 2) {
       throw new Error('Invalid transaction type');
     }
 
-    // Step 4: Update the bank account balance
-    await this.dbObject.db
-      .update(expBankAccounts)
-      .set({
-        exp_ba_balance: newBalance.toFixed(2),
-      })
-      .where(eq(expBankAccounts.exp_ba_id, selectedAcc.exp_ba_id));
-
-    // Step 5: Insert the transaction record
     if (data.exp_ts_title) {
       data.exp_ts_title = normalizeTransactionTitle(data.exp_ts_title);
     }
     const transaction = data as unknown as InsertExpensifyTransactions;
-    const [row] = await this.dbObject.db.insert(expTransactions).values(transaction).returning();
 
-    // Step 6: Star the transaction if required
-    if (isStarred) {
-      await this.expStarredTransactionsRepository.starTransaction({
-        exp_st_user_id: transaction.exp_ts_user_id,
-        exp_st_transaction_id: row.exp_ts_id,
-      });
-    }
+    // Balance update, insert and star are one unit: if any step fails, the
+    // balance is not left changed without a matching transaction row.
+    return await this.dbObject.db.transaction(async (tx) => {
+      // FOR UPDATE: lock the account row so two concurrent creates on the same
+      // account can't both read the old balance and overwrite each other.
+      const [selectedAcc] = await tx
+        .select()
+        .from(expBankAccounts)
+        .where(
+          and(
+            eq(expBankAccounts.exp_ba_id, data.exp_ts_bank_account_id),
+            eq(expBankAccounts.exp_ba_user_id, data.exp_ts_user_id),
+            eq(expBankAccounts.exp_ba_is_active, 1),
+          ),
+        )
+        .for('update');
 
-    return row;
+      if (!selectedAcc) {
+        throw new Error('The selected bank account is not active or not found');
+      }
+
+      const currentBalance = parseFloat(selectedAcc.exp_ba_balance) || 0;
+      const newBalance =
+        data.exp_tt_id === 1
+          ? currentBalance - transactionAmount
+          : currentBalance + transactionAmount;
+
+      await tx
+        .update(expBankAccounts)
+        .set({ exp_ba_balance: newBalance.toFixed(2) })
+        .where(eq(expBankAccounts.exp_ba_id, selectedAcc.exp_ba_id));
+
+      const [row] = await tx.insert(expTransactions).values(transaction).returning();
+
+      // Brand-new row, so no "already starred" check is needed (unlike
+      // expStarredTransactionsRepository.starTransaction).
+      if (isStarred) {
+        await tx.insert(expStarredTransactions).values({
+          exp_st_user_id: transaction.exp_ts_user_id,
+          exp_st_transaction_id: row.exp_ts_id,
+        });
+      }
+
+      return row;
+    });
   }
 
   // Debits the source account, credits the destination account, and inserts
   // two linked exp_tt_id=3 rows (plus an ordinary type-1 expense row for the
   // fee, if any) sharing one exp_ts_transfer_group_id - all in a single
-  // db.transaction, unlike createTransaction's non-atomic pattern above.
+  // db.transaction, like createTransaction above.
   async createTransfer(dto: CreateTransferDto) {
     const userId = dto.exp_ts_user_id;
     const fromId = dto.exp_ts_from_bank_account_id;
