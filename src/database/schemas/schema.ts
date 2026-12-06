@@ -312,6 +312,49 @@ export const expDebtRepayments = pgTable('exp_debt_repayments', {
 export type InsertExpensifyDebtRepayments = InferInsertModel<typeof expDebtRepayments>;
 export type SelectExpensifyDebtRepayments = InferSelectModel<typeof expDebtRepayments>;
 
+// Savings goals ("Trip, 50k by June"). Contributions are tracking records,
+// not transfers: money stays in its account, the goal just earmarks it.
+// A negative contribution amount is a withdrawal from the goal.
+export const expGoals = pgTable('exp_goals', {
+  exp_gl_id: uuid('exp_gl_id').primaryKey().defaultRandom(),
+  exp_gl_user_id: uuid('exp_gl_user_id')
+    .notNull()
+    .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
+  exp_gl_name: text('exp_gl_name').notNull(),
+  exp_gl_target_amount: text('exp_gl_target_amount').notNull(),
+  exp_gl_target_date: date('exp_gl_target_date'),
+  exp_gl_icon: text('exp_gl_icon'),
+  exp_gl_color: text('exp_gl_color'),
+  exp_gl_note: text('exp_gl_note'),
+  exp_gl_created_at: timestamp('exp_gl_created_at', { mode: 'string' })
+    .notNull()
+    .default(sql`now()`),
+  exp_gl_updated_at: timestamp('exp_gl_updated_at', { mode: 'string' }).$onUpdate(() => sql`now()`),
+  exp_gl_deleted_at: timestamp('exp_gl_deleted_at', { mode: 'string' }).default(null),
+});
+
+export type InsertExpensifyGoals = InferInsertModel<typeof expGoals>;
+export type SelectExpensifyGoals = InferSelectModel<typeof expGoals>;
+
+export const expGoalContributions = pgTable('exp_goal_contributions', {
+  exp_gc_id: uuid('exp_gc_id').primaryKey().defaultRandom(),
+  exp_gc_goal_id: uuid('exp_gc_goal_id')
+    .notNull()
+    .references(() => expGoals.exp_gl_id, { onDelete: 'cascade' }),
+  exp_gc_amount: text('exp_gc_amount').notNull(),
+  exp_gc_date: date('exp_gc_date').notNull(),
+  exp_gc_account_id: uuid('exp_gc_account_id').references(() => expBankAccounts.exp_ba_id, {
+    onDelete: 'set null',
+  }),
+  exp_gc_note: text('exp_gc_note'),
+  exp_gc_created_at: timestamp('exp_gc_created_at', { mode: 'string' })
+    .notNull()
+    .default(sql`now()`),
+});
+
+export type InsertExpensifyGoalContributions = InferInsertModel<typeof expGoalContributions>;
+export type SelectExpensifyGoalContributions = InferSelectModel<typeof expGoalContributions>;
+
 // Per-user cache of AI merchant cleanup: raw imported title -> cleaned name.
 // Lets a re-import of the same bank statement cost zero Gemini calls.
 export const expMerchantAliases = pgTable(

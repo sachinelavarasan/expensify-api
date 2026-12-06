@@ -28,6 +28,9 @@ export interface StatementData {
   categories: { name: string; spent: number; budget: number | null }[];
   topExpenses: StatementTransaction[];
   transactions: StatementTransaction[];
+  // Cached AI recap for the month, if the user generated one. Never generated
+  // here - building a statement must not cost a Gemini call.
+  aiSummary?: { text: string; generatedAt: string } | null;
 }
 
 const COLORS = {
@@ -214,6 +217,22 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
       backgroundColor: COLORS.headerBg,
     }));
   const right = { align: { x: 'right' as const, y: 'center' as const } };
+
+  // ---- AI summary ---------------------------------------------------------
+  if (data.aiSummary?.text) {
+    section(
+      'In short',
+      `Written by AI on ${moment(data.aiSummary.generatedAt).format('D MMM YYYY')} - figures below are the source of truth.`,
+    );
+    doc
+      .font(F.regular)
+      .fontSize(10)
+      .fillColor(COLORS.text)
+      .text(data.aiSummary.text, PAGE_MARGIN, doc.y, {
+        width: contentWidth,
+        lineGap: 2.5,
+      });
+  }
 
   // ---- Accounts -----------------------------------------------------------
   if (data.accounts.length) {

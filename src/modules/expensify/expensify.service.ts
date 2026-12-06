@@ -2,15 +2,15 @@
 import { Injectable, HttpException, HttpStatus, BadRequestException } from '@nestjs/common';
 import moment from 'moment';
 import { createHash } from 'crypto';
-import {
-  StatementData,
-  StatementTransaction,
-} from './statement/monthly-statement.pdf';
+import { StatementData, StatementTransaction } from './statement/monthly-statement.pdf';
 
 import {
   CreateBankAccountDto,
   CreateBudgetDto,
   CreateDebtDto,
+  CreateGoalContributionDto,
+  CreateGoalDto,
+  UpdateGoalDto,
   CreateRecurringTransactionDto,
   CreateRepaymentDto,
   CreateStarredTransactionDto,
@@ -36,14 +36,12 @@ import { ExpensifyNotificationTokenRepository } from '../../database/repositorie
 import { ExpensifyBudgetRepository } from '../../database/repositories/ExpBudget.repository';
 import { RecurringTransactionsRepository } from '../../database/repositories/RecurringTransactions.repository';
 import { DebtsRepository } from '../../database/repositories/Debts.repository';
+import { GoalsRepository } from '../../database/repositories/Goals.repository';
 import { StorageService } from '../../storage/storage.service';
 import { GeminiService } from '../../ai/gemini.service';
 import { MerchantAliasesRepository } from '../../database/repositories/MerchantAliases.repository';
 import { AiSummariesRepository } from '../../database/repositories/AiSummaries.repository';
-import {
-  isNoisyTitle,
-  normalizeTransactionTitle,
-} from '../../common/utils/normalize-title.util';
+import { isNoisyTitle, normalizeTransactionTitle } from '../../common/utils/normalize-title.util';
 
 const SUPPORTED_CURRENCIES = ['₹', '$', '€', '£', '¥'];
 
@@ -64,6 +62,7 @@ export class ExpensifyService {
     private expensifyBudgetRepository: ExpensifyBudgetRepository,
     private recurringTransactionsRepository: RecurringTransactionsRepository,
     private debtsRepository: DebtsRepository,
+    private goalsRepository: GoalsRepository,
     private merchantAliasesRepository: MerchantAliasesRepository,
     private aiSummariesRepository: AiSummariesRepository,
     private storageService: StorageService,
@@ -97,21 +96,23 @@ export class ExpensifyService {
     const endDate = start.clone().add(1, 'month').format('YYYY-MM-DD'); // exclusive
     const prevMonth = start.clone().subtract(1, 'month').format('YYYY-MM');
 
-    const [user, transactions, categoryRows, accounts, netSinceEnd, trend] = await Promise.all([
-      this.usersRepository.getOne({ user_id: userId }),
-      this.expensifyTransactionsRepository.getAllTransactions(userId, { startDate, endDate }),
-      this.expensifyTransactionsRepository.getAllTransactionsByCategory(userId, {
-        startDate,
-        endDate,
-        transaction_type: 1,
-      }),
-      this.expensifyBankAccountRepository.getAllBankAccount(userId),
-      this.expensifyTransactionsRepository.getNetByAccountSince(userId, endDate),
-      this.expensifyTransactionsRepository.getMonthlyTrend(
-        userId,
-        start.clone().subtract(1, 'month').format('YYYY-MM-DD'),
-      ),
-    ]);
+    const [user, transactions, categoryRows, accounts, netSinceEnd, trend, aiRow] =
+      await Promise.all([
+        this.usersRepository.getOne({ user_id: userId }),
+        this.expensifyTransactionsRepository.getAllTransactions(userId, { startDate, endDate }),
+        this.expensifyTransactionsRepository.getAllTransactionsByCategory(userId, {
+          startDate,
+          endDate,
+          transaction_type: 1,
+        }),
+        this.expensifyBankAccountRepository.getAllBankAccount(userId),
+        this.expensifyTransactionsRepository.getNetByAccountSince(userId, endDate),
+        this.expensifyTransactionsRepository.getMonthlyTrend(
+          userId,
+          start.clone().subtract(1, 'month').format('YYYY-MM-DD'),
+        ),
+        this.aiSummariesRepository.getOne(userId, start.format('YYYY-MM')),
+      ]);
 
     const rows: StatementTransaction[] = transactions
       .map((t) => ({
@@ -127,7 +128,9 @@ export class ExpensifyService {
         counterpartAccount: t.exp_ts_transfer_counterpart_account_name,
       }))
       .sort((a, b) =>
-        a.date === b.date ? (a.time || '').localeCompare(b.time || '') : a.date.localeCompare(b.date),
+        a.date === b.date
+          ? (a.time || '').localeCompare(b.time || '')
+          : a.date.localeCompare(b.date),
       );
 
     const income = rows.filter((t) => t.typeId === 2).reduce((sum, t) => sum + t.amount, 0);
@@ -183,6 +186,9 @@ export class ExpensifyService {
       categories,
       topExpenses,
       transactions: rows,
+      aiSummary: aiRow
+        ? { text: aiRow.exp_ais_summary, generatedAt: toUtcIso(aiRow.exp_ais_created_at) }
+        : null,
     };
   }
 
@@ -210,7 +216,8 @@ export class ExpensifyService {
       '',
       'Categories (id | type | label):',
       ...categories.map(
-        (c) => `${c.exp_tc_id} | ${c.exp_tc_transaction_type === 2 ? 'income' : 'expense'} | ${c.exp_tc_label}`,
+        (c) =>
+          `${c.exp_tc_id} | ${c.exp_tc_transaction_type === 2 ? 'income' : 'expense'} | ${c.exp_tc_label}`,
       ),
       'Accounts (id | name):',
       ...liveAccounts.map((a) => `${a.exp_ba_id} | ${a.exp_ba_name}`),
@@ -253,7 +260,10 @@ export class ExpensifyService {
       (c) => c.exp_tc_id === parsed.categoryId && c.exp_tc_transaction_type === typeId,
     );
     const account = liveAccounts.find((a) => a.exp_ba_id === parsed.accountId);
-    const note = typeof parsed.note === 'string' && parsed.note.trim() ? parsed.note.trim().slice(0, 200) : null;
+    const note =
+      typeof parsed.note === 'string' && parsed.note.trim()
+        ? parsed.note.trim().slice(0, 200)
+        : null;
 
     return {
       typeId,
@@ -510,9 +520,7 @@ export class ExpensifyService {
   // or returns anything that isn't exactly one of the user's own category ids
   // (never trust free-form AI output as an id to act on).
   async suggestCategory(userId: string, title: string, transactionType: number) {
-    const categories = await this.expensifyTransactionsCategoryRepository.getAllCategories(
-      userId,
-    );
+    const categories = await this.expensifyTransactionsCategoryRepository.getAllCategories(userId);
     const candidates = categories.filter(
       (category) => category.exp_tc_transaction_type === transactionType,
     );
@@ -661,7 +669,10 @@ export class ExpensifyService {
       transactionIds,
     );
   }
-  async reorderCategories(categories: Partial<SelectExpensifyTransactionCategories>[], userId: string) {
+  async reorderCategories(
+    categories: Partial<SelectExpensifyTransactionCategories>[],
+    userId: string,
+  ) {
     return await this.expensifyTransactionsCategoryRepository.reorderCategories(categories, userId);
   }
   async createCategory(dto: InsertExpensifyTransactionCategories, userId: string) {
@@ -815,7 +826,7 @@ export class ExpensifyService {
   async getDefaultCategory(transactionType: number) {
     return await this.expensifyTransactionsCategoryRepository.getDefaultCategory(transactionType);
   }
-    async getAllTransactionsByCategory(
+  async getAllTransactionsByCategory(
     id: string,
     args: {
       startDate?: string;
@@ -828,9 +839,8 @@ export class ExpensifyService {
   async createBudget(dto: CreateBudgetDto) {
     return await this.expensifyBudgetRepository.addBudget(dto);
   }
-   async updateBudget(dto: UpdateBudgetDto, id: string, userId: string) {
-    return await this.expensifyBudgetRepository.updateBudget(dto,
-      id, userId);
+  async updateBudget(dto: UpdateBudgetDto, id: string, userId: string) {
+    return await this.expensifyBudgetRepository.updateBudget(dto, id, userId);
   }
   async deleteBudget(id: string, userId: string) {
     return await this.expensifyBudgetRepository.removeBudget(id, userId);
@@ -910,5 +920,33 @@ export class ExpensifyService {
 
   async deleteDebtRepayment(repaymentId: string, debtId: string, userId: string) {
     return await this.debtsRepository.deleteRepayment(repaymentId, debtId, userId);
+  }
+
+  async getAllGoals(userId: string) {
+    return await this.goalsRepository.getAllForUser(userId);
+  }
+
+  async getGoal(id: string, userId: string) {
+    return await this.goalsRepository.getOne(id, userId);
+  }
+
+  async createGoal(dto: CreateGoalDto, userId: string) {
+    return await this.goalsRepository.create(dto, userId);
+  }
+
+  async updateGoal(dto: UpdateGoalDto, id: string, userId: string) {
+    return await this.goalsRepository.update(dto, id, userId);
+  }
+
+  async deleteGoal(id: string, userId: string) {
+    return await this.goalsRepository.softDelete(id, userId);
+  }
+
+  async addGoalContribution(goalId: string, userId: string, dto: CreateGoalContributionDto) {
+    return await this.goalsRepository.addContribution(goalId, userId, dto);
+  }
+
+  async deleteGoalContribution(contributionId: string, goalId: string, userId: string) {
+    return await this.goalsRepository.deleteContribution(contributionId, goalId, userId);
   }
 }

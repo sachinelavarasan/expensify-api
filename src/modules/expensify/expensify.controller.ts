@@ -31,6 +31,9 @@ import {
   CreateBudgetDto,
   CopyPreviousMonthBudgetsDto,
   CreateDebtDto,
+  CreateGoalContributionDto,
+  CreateGoalDto,
+  UpdateGoalDto,
   CreateRecurringTransactionDto,
   CreateRepaymentDto,
   CreateStarredTransactionDto,
@@ -1484,6 +1487,135 @@ export class ExpensifyController {
     } catch (error) {
       console.log(error);
       return res.status(400).json({ error: error.message });
+    }
+  }
+
+  @Get('goals')
+  async getGoals(@Req() req: ExpressWithUser, @Res() res: Express.Response) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.getAllGoals(exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 500).json({ error: error.message });
+    }
+  }
+
+  @Get('goals/:id')
+  async getGoal(
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.getGoal(id, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Post('goals')
+  async createGoal(
+    @Body() dto: CreateGoalDto,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.createGoal(dto, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Put('goals/:id')
+  async updateGoal(
+    @Body() dto: UpdateGoalDto,
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.updateGoal(dto, id, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Delete('goals/:id')
+  async deleteGoal(
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.deleteGoal(id, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Post('goals/:id/contributions')
+  async addGoalContribution(
+    @Body() dto: CreateGoalContributionDto,
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.addGoalContribution(id, exp_us_id, dto);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Delete('goals/:id/contributions/:contributionId')
+  async deleteGoalContribution(
+    @Param('id') id: string,
+    @Param('contributionId') contributionId: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.deleteGoalContribution(
+        contributionId,
+        id,
+        exp_us_id,
+      );
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
     }
   }
 }

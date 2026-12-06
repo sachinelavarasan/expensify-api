@@ -216,13 +216,10 @@ export class ExpensifyAuthService {
     if (!user || user.exp_us_is_deleted) {
       throw new HttpException('Invalid or expired refresh token', HttpStatus.UNAUTHORIZED);
     }
-    const accessToken = await this.jwtService.signAsync(
-      { exp_us_id: user.exp_us_id, email: user.exp_us_email },
-      {
-        secret: this.config.get('EXPENSIFY_JWT_ACCESS_SECRET'),
-        expiresIn: this.config.get('EXPENSIFY_JWT_ACCESS_EXPIRY') || '7d',
-      },
-    );
-    return { accessToken };
+    // Sliding session: every refresh also issues a fresh refresh token, so
+    // someone who keeps using the app is never signed out by the 90-day expiry
+    // (only after 90 days of not opening it). Clients that ignore the new
+    // refresh token keep working with their old one until it expires.
+    return this.issueTokens(user);
   }
 }

@@ -10,6 +10,7 @@ import { RecurringTransactionsRepository } from './RecurringTransactions.reposit
 import { DebtsRepository } from './Debts.repository';
 import { MerchantAliasesRepository } from './MerchantAliases.repository';
 import { AiSummariesRepository } from './AiSummaries.repository';
+import { GoalsRepository } from './Goals.repository';
 
 export const repositories = [
   ExpensifyUserRepository,
@@ -24,4 +25,5 @@ export const repositories = [
   DebtsRepository,
   MerchantAliasesRepository,
   AiSummariesRepository,
+  GoalsRepository,
 ];
