@@ -4,7 +4,6 @@ import {
   Controller,
   Delete,
   Get,
-  Header,
   HttpException,
   HttpStatus,
   Param,
@@ -47,7 +46,6 @@ import {
   UpdateRecurringTransactionDto,
 } from './dto/auth.dto';
 import * as ExcelJS from 'exceljs';
-import PDFDocument from 'pdfkit';
 import { renderMonthlyStatement } from './statement/monthly-statement.pdf';
 import moment from 'moment';
 import { Throttle } from '@nestjs/throttler';
@@ -685,9 +683,9 @@ export class ExpensifyController {
     }
   }
 
+  // Same layout as the monthly statement (summary, account balances, spending
+  // by category, largest expenses) for the Export screen's date range/filters.
   @Get('export-pdf')
-  @Header('Content-Type', 'application/pdf')
-  @Header('Content-Disposition', 'attachment; filename=transactions.pdf')
   async exportTransactionsAsPDF(@Req() req: ExpressWithUser, @Res() res: Express.Response) {
     const {
       user: { exp_us_id },
@@ -701,112 +699,54 @@ export class ExpensifyController {
     } = query as {
       startDate: string;
       endDate: string;
-      format?: 'xlsx' | 'csv';
       transaction_type?: 'all' | 'income' | 'expense' | 'transfer';
       accountIds?: string;
     };
 
-    const transactions = await this.expensifyService.getAllTransactions(exp_us_id, {
-      startDate,
-      // exp_ts_date filtering is exclusive on the upper bound, so shift by a day
-      // to include transactions dated on endDate itself (e.g. "today").
-      endDate: moment(endDate).add(1, 'day').format('YYYY-MM-DD'),
-      transaction_type:
-        transaction_type === 'income'
-          ? 2
-          : transaction_type === 'expense'
-            ? 1
-            : transaction_type === 'transfer'
-              ? 3
-              : undefined,
-      accountIds: accountIds ? accountIds.split(',') : undefined,
-    });
-
-    if (!transactions || transactions.length === 0) {
+    const isDate = (d?: string) => !!d && moment(d, 'YYYY-MM-DD', true).isValid();
+    if (!isDate(startDate) || !isDate(endDate) || moment(endDate).isBefore(startDate)) {
       return res
-        .status(204)
-        .json({ message: 'No transactions found for the selected date range.' });
+        .status(400)
+        .json({ error: 'startDate and endDate must be valid YYYY-MM-DD dates' });
     }
 
-    const doc = new PDFDocument({
-      bufferPages: true,
-      size: 'A3',
-      margin: 35,
-    });
-
-    doc.pipe(res);
-
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(18)
-      .fillColor('black')
-      .text(
-        `Transactions Report (${moment(startDate).format('DD/MM/YYYY')} - ${moment(endDate).format('DD/MM/YYYY')})`,
-        { align: 'center' },
-      );
-    doc.moveDown();
-
-    doc
-      .font('Helvetica')
-      .fontSize(12)
-      .table({
-        columnStyles: ['40', '*', '*', '*', '*', '*', '*'],
-        rowStyles: (row) =>
-          row === 0
-            ? {
-                backgroundColor: '#ccc',
-                border: 1,
-              }
-            : {},
-        data: [
-          [
-            {
-              text: 'No',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Account Name',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Title',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Date',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Category',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Transaction Type',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Amount',
-              font: { family: 'Helvetica-Bold' },
-            },
-          ],
-          ...transactions.map((t, index) => [
-            String(index + 1),
-            t.exp_ba_name,
-            t.exp_ts_title,
-            moment(t.exp_ts_date + ' ' + t.exp_ts_time, 'YYYY-MM-DD HH:mm').format(
-              'DD/MM/YYYY HH:mm',
-            ) || '',
-            t.exp_ts_category || '',
-            t.exp_ts_transaction_type || '',
-            t.exp_ts_amount,
-          ]),
-        ],
+    try {
+      const data = await this.expensifyService.getRangeStatement(exp_us_id, {
+        startDate,
+        endDate,
+        accountIds: accountIds ? accountIds.split(',').filter(Boolean) : undefined,
+        transactionType:
+          transaction_type === 'income'
+            ? 2
+            : transaction_type === 'expense'
+              ? 1
+              : transaction_type === 'transfer'
+                ? 3
+                : undefined,
       });
 
-    doc.end();
+      // App shows "No Data" on 204 - keep that behaviour for an empty list.
+      if (data.transactions.length === 0) {
+        return res
+          .status(204)
+          .json({ message: 'No transactions found for the selected date range.' });
+      }
+
+      const doc = renderMonthlyStatement(data);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="transactions-${startDate}-to-${endDate}.pdf"`,
+      );
+      doc.pipe(res);
+      doc.end();
+    } catch (error) {
+      console.error(error);
+      return res.status(500).json({ error: 'Could not generate the report' });
+    }
   }
   // Monthly statement (summary, accounts, categories vs budget, transactions).
-  // Read-only; separate from export-pdf, which stays a plain transaction table.
+  // Read-only.
   @Get('statement-pdf')
   async exportMonthlyStatement(@Req() req: ExpressWithUser, @Res() res: Express.Response) {
     const {

@@ -115,7 +115,119 @@ export class ExpensifyService {
         this.aiSummariesRepository.getOne(userId, start.format('YYYY-MM')),
       ]);
 
-    const rows: StatementTransaction[] = transactions
+    const rows = this.toStatementRows(transactions);
+
+    const income = rows.filter((t) => t.typeId === 2).reduce((sum, t) => sum + t.amount, 0);
+    const expense = rows.filter((t) => t.typeId === 1).reduce((sum, t) => sum + t.amount, 0);
+    const prevRow = trend.find((r) => r.month === prevMonth);
+    const previousExpense = prevRow ? parseFloat(prevRow.expense ?? '0') || 0 : null;
+
+    const accountRows = this.toStatementAccounts(accounts, rows, netSinceEnd);
+
+    const categories = categoryRows
+      .filter((c) => c.totalAmount > 0 || c.exp_bg_id)
+      .map((c) => ({
+        name: c.category,
+        spent: c.totalAmount,
+        budget: c.exp_bg_id ? Number(c.budgetAmount) : null,
+      }))
+      .sort((a, b) => b.spent - a.spent);
+
+    return {
+      month: start.format('YYYY-MM'),
+      isPartial: moment().isSame(start, 'month'),
+      userName: user?.exp_us_name ?? '',
+      // App default when the user never picked one.
+      currency: user?.exp_us_currency || '₹',
+      income,
+      expense,
+      previousExpense,
+      accounts: accountRows,
+      categories,
+      topExpenses: this.topExpenses(rows),
+      transactions: rows,
+      aiSummary: aiRow
+        ? { text: aiRow.exp_ais_summary, generatedAt: toUtcIso(aiRow.exp_ais_created_at) }
+        : null,
+    };
+  }
+
+  /**
+   * Same report as the monthly statement, for any date range (the Export
+   * screen's PDF). `endDate` is inclusive. Summary, accounts and categories
+   * cover every transaction type of the selected accounts; `transactionType`
+   * only narrows the transaction list. Read-only. No budgets (they're
+   * monthly) and no AI summary.
+   */
+  async getRangeStatement(
+    userId: string,
+    args: { startDate: string; endDate: string; accountIds?: string[]; transactionType?: number },
+  ): Promise<StatementData> {
+    const start = moment(args.startDate, 'YYYY-MM-DD');
+    const endExclusive = moment(args.endDate, 'YYYY-MM-DD').add(1, 'day').format('YYYY-MM-DD');
+    const accountFilter = args.accountIds?.length ? new Set(args.accountIds) : null;
+
+    const [user, transactions, accounts, netSinceEnd] = await Promise.all([
+      this.usersRepository.getOne({ user_id: userId }),
+      this.expensifyTransactionsRepository.getAllTransactions(userId, {
+        startDate: start.format('YYYY-MM-DD'),
+        endDate: endExclusive,
+        accountIds: args.accountIds?.length ? args.accountIds : undefined,
+      }),
+      this.expensifyBankAccountRepository.getAllBankAccount(userId),
+      this.expensifyTransactionsRepository.getNetByAccountSince(userId, endExclusive),
+    ]);
+
+    const rows = this.toStatementRows(transactions);
+    const income = rows.filter((t) => t.typeId === 2).reduce((sum, t) => sum + t.amount, 0);
+    const expense = rows.filter((t) => t.typeId === 1).reduce((sum, t) => sum + t.amount, 0);
+
+    const spentByCategory = new Map<string, number>();
+    for (const t of rows) {
+      if (t.typeId !== 1) continue;
+      const name = t.category || 'Uncategorised';
+      spentByCategory.set(name, (spentByCategory.get(name) ?? 0) + t.amount);
+    }
+    const categories = [...spentByCategory.entries()]
+      .map(([name, spent]) => ({ name, spent, budget: null }))
+      .sort((a, b) => b.spent - a.spent);
+
+    const selectedAccounts = accounts.filter(
+      (a) => !accountFilter || accountFilter.has(a.exp_ba_id),
+    );
+
+    return {
+      month: start.format('YYYY-MM'),
+      isPartial: false,
+      userName: user?.exp_us_name ?? '',
+      currency: user?.exp_us_currency || '₹',
+      income,
+      expense,
+      previousExpense: null,
+      accounts: this.toStatementAccounts(selectedAccounts, rows, netSinceEnd),
+      categories,
+      topExpenses: this.topExpenses(rows),
+      transactions: args.transactionType
+        ? rows.filter((t) => t.typeId === args.transactionType)
+        : rows,
+      aiSummary: null,
+      range: {
+        startDate: start.format('YYYY-MM-DD'),
+        endDate: moment(args.endDate, 'YYYY-MM-DD').format('YYYY-MM-DD'),
+        transactionType: args.transactionType,
+        accountNames:
+          accountFilter &&
+          selectedAccounts.length < accounts.filter((a) => !a.exp_ba_is_deleted).length
+            ? selectedAccounts.map((a) => a.exp_ba_name)
+            : undefined,
+      },
+    };
+  }
+
+  private toStatementRows(
+    transactions: Awaited<ReturnType<ExpensifyTransactionsRepository['getAllTransactions']>>,
+  ): StatementTransaction[] {
+    return transactions
       .map((t) => ({
         date: String(t.exp_ts_date).slice(0, 10),
         time: t.exp_ts_time,
@@ -133,18 +245,19 @@ export class ExpensifyService {
           ? (a.time || '').localeCompare(b.time || '')
           : a.date.localeCompare(b.date),
       );
+  }
 
-    const income = rows.filter((t) => t.typeId === 2).reduce((sum, t) => sum + t.amount, 0);
-    const expense = rows.filter((t) => t.typeId === 1).reduce((sum, t) => sum + t.amount, 0);
-    const prevRow = trend.find((r) => r.month === prevMonth);
-    const previousExpense = prevRow ? parseFloat(prevRow.expense ?? '0') || 0 : null;
-
-    // Live balance includes every transaction ever recorded, so the balance at
-    // month end = live balance - net movement dated after the month.
+  // Live balance includes every transaction ever recorded, so the balance at
+  // period end = live balance - net movement dated after the period.
+  private toStatementAccounts(
+    accounts: Awaited<ReturnType<ExpensifyBankAccountRepository['getAllBankAccount']>>,
+    rows: StatementTransaction[],
+    netSinceEnd: Map<string, number>,
+  ) {
     const isInflow = (t: StatementTransaction) =>
       t.typeId === 2 || (t.typeId === 3 && t.transferDirection === 'in');
     const accountIdsWithActivity = new Set(rows.map((t) => t.accountId));
-    const accountRows = accounts
+    return accounts
       .filter((a) => !a.exp_ba_is_deleted || accountIdsWithActivity.has(a.exp_ba_id))
       .map((a) => {
         const own = rows.filter((t) => t.accountId === a.exp_ba_id);
@@ -159,38 +272,13 @@ export class ExpensifyService {
           closing,
         };
       });
+  }
 
-    const categories = categoryRows
-      .filter((c) => c.totalAmount > 0 || c.exp_bg_id)
-      .map((c) => ({
-        name: c.category,
-        spent: c.totalAmount,
-        budget: c.exp_bg_id ? Number(c.budgetAmount) : null,
-      }))
-      .sort((a, b) => b.spent - a.spent);
-
-    const topExpenses = rows
+  private topExpenses(rows: StatementTransaction[]) {
+    return rows
       .filter((t) => t.typeId === 1)
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 5);
-
-    return {
-      month: start.format('YYYY-MM'),
-      isPartial: moment().isSame(start, 'month'),
-      userName: user?.exp_us_name ?? '',
-      // App default when the user never picked one.
-      currency: user?.exp_us_currency || '₹',
-      income,
-      expense,
-      previousExpense,
-      accounts: accountRows,
-      categories,
-      topExpenses,
-      transactions: rows,
-      aiSummary: aiRow
-        ? { text: aiRow.exp_ais_summary, generatedAt: toUtcIso(aiRow.exp_ais_created_at) }
-        : null,
-    };
   }
 
   /**

@@ -31,7 +31,18 @@ export interface StatementData {
   // Cached AI recap for the month, if the user generated one. Never generated
   // here - building a statement must not cost a Gemini call.
   aiSummary?: { text: string; generatedAt: string } | null;
+  // Set for a custom date-range report (Export screen) instead of a calendar
+  // month. endDate is inclusive. transactionType (1/2/3) narrows only the
+  // transaction list; accountNames is set when only some accounts are included.
+  range?: {
+    startDate: string;
+    endDate: string;
+    transactionType?: number;
+    accountNames?: string[];
+  };
 }
+
+const TYPE_LABELS: Record<number, string> = { 1: 'expense', 2: 'income', 3: 'transfer' };
 
 const COLORS = {
   primary: '#2A3B8F',
@@ -66,7 +77,7 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
     },
     bufferPages: true,
     info: {
-      Title: `Expensify statement - ${moment(data.month, 'YYYY-MM').format('MMMM YYYY')}`,
+      Title: `Expensify ${data.range ? 'report' : 'statement'} - ${periodTitle(data)}`,
       Author: 'Expensify',
     },
   });
@@ -97,7 +108,13 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
     return `${sign}${symbol}${abs}`;
   };
 
-  const monthLabel = moment(data.month, 'YYYY-MM').format('MMMM YYYY');
+  const monthLabel = periodTitle(data);
+  const isRange = !!data.range;
+  const period = isRange ? 'period' : 'month';
+  // Show the year on dates once the report spans more than one year.
+  const dates = data.transactions.map((t) => t.date).concat(data.topExpenses.map((t) => t.date));
+  const multiYear = new Set(dates.map((d) => d.slice(0, 4))).size > 1;
+  const shortDate = (d: string) => moment(d).format(multiYear ? 'D MMM YY' : 'D MMM');
   const contentWidth = doc.page.width - PAGE_MARGIN * 2;
   const bottomLimit = () => doc.page.height - doc.page.margins.bottom;
   const ensureSpace = (height: number) => {
@@ -114,12 +131,16 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
     .font(F.regular)
     .fontSize(9)
     .fillColor(COLORS.muted)
-    .text('Monthly statement', PAGE_MARGIN, PAGE_MARGIN + 2, {
+    .text(isRange ? 'Transactions report' : 'Monthly statement', PAGE_MARGIN, PAGE_MARGIN + 2, {
       width: contentWidth,
       align: 'right',
     });
   doc.moveDown(1.2);
-  doc.font(F.bold).fontSize(22).fillColor(COLORS.title).text(monthLabel, PAGE_MARGIN);
+  doc
+    .font(F.bold)
+    .fontSize(isRange ? 18 : 22)
+    .fillColor(COLORS.title)
+    .text(monthLabel, PAGE_MARGIN);
   doc
     .font(F.regular)
     .fontSize(9.5)
@@ -129,6 +150,7 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
         data.userName ? `Prepared for ${data.userName}` : null,
         `Generated ${moment().format('D MMM YYYY, h:mm A')}`,
         data.isPartial ? `Month to date (1–${moment().format('D MMM')})` : null,
+        data.range?.accountNames?.length ? `Accounts: ${data.range.accountNames.join(', ')}` : null,
       ]
         .filter(Boolean)
         .join('   ·   '),
@@ -236,7 +258,7 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
 
   // ---- Accounts -----------------------------------------------------------
   if (data.accounts.length) {
-    section('Accounts', 'Balances at the start and end of the month.');
+    section('Accounts', `Balances at the start and end of the ${period}.`);
     const totals = data.accounts.reduce(
       (t, a) => ({
         opening: t.opening + a.opening,
@@ -292,37 +314,52 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
   if (data.categories.length) {
     section('Spending by category');
     doc.font(F.regular).fontSize(9);
-    doc.table({
-      ...tableBase,
-      columnStyles: [
-        '*',
-        { width: 85, ...right },
-        { width: 55, ...right },
-        { width: 85, ...right },
-        { width: 110, ...right },
-      ],
-      data: [
-        head(['Category', 'Spent', 'Share', 'Budget', 'Status']),
-        ...data.categories.map((c) => {
-          const share = data.expense > 0 ? Math.round((c.spent / data.expense) * 100) : 0;
-          let status = { text: '—', textColor: COLORS.muted };
-          if (c.budget !== null && c.budget > 0) {
-            const left = c.budget - c.spent;
-            status =
-              left >= 0
-                ? { text: `${money(left)} left`, textColor: COLORS.income }
-                : { text: `Over by ${money(-left)}`, textColor: COLORS.expense };
-          }
-          return [
+    const hasBudgets = data.categories.some((c) => c.budget !== null && c.budget > 0);
+    if (!hasBudgets) {
+      doc.table({
+        ...tableBase,
+        columnStyles: ['*', { width: 110, ...right }, { width: 70, ...right }],
+        data: [
+          head(['Category', 'Spent', 'Share']),
+          ...data.categories.map((c) => [
             c.name,
             money(c.spent),
-            `${share}%`,
-            c.budget !== null && c.budget > 0 ? money(c.budget) : '—',
-            status,
-          ];
-        }),
-      ],
-    });
+            `${data.expense > 0 ? Math.round((c.spent / data.expense) * 100) : 0}%`,
+          ]),
+        ],
+      });
+    } else
+      doc.table({
+        ...tableBase,
+        columnStyles: [
+          '*',
+          { width: 85, ...right },
+          { width: 55, ...right },
+          { width: 85, ...right },
+          { width: 110, ...right },
+        ],
+        data: [
+          head(['Category', 'Spent', 'Share', 'Budget', 'Status']),
+          ...data.categories.map((c) => {
+            const share = data.expense > 0 ? Math.round((c.spent / data.expense) * 100) : 0;
+            let status = { text: '—', textColor: COLORS.muted };
+            if (c.budget !== null && c.budget > 0) {
+              const left = c.budget - c.spent;
+              status =
+                left >= 0
+                  ? { text: `${money(left)} left`, textColor: COLORS.income }
+                  : { text: `Over by ${money(-left)}`, textColor: COLORS.expense };
+            }
+            return [
+              c.name,
+              money(c.spent),
+              `${share}%`,
+              c.budget !== null && c.budget > 0 ? money(c.budget) : '—',
+              status,
+            ];
+          }),
+        ],
+      });
   }
 
   // ---- Top expenses ---------------------------------------------------------
@@ -335,7 +372,7 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
       data: [
         head(['Date', 'Title', 'Category', 'Amount']),
         ...data.topExpenses.map((t) => [
-          moment(t.date).format('D MMM'),
+          shortDate(t.date),
           t.title,
           t.category,
           { text: money(t.amount), textColor: COLORS.expense },
@@ -345,10 +382,15 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
   }
 
   // ---- All transactions -----------------------------------------------------
+  const typeOnly = data.range?.transactionType ? TYPE_LABELS[data.range.transactionType] : null;
   section(
-    'All transactions',
+    typeOnly ? `${typeOnly[0].toUpperCase()}${typeOnly.slice(1)} transactions` : 'All transactions',
     data.transactions.length
-      ? `${data.transactions.length} transaction${data.transactions.length === 1 ? '' : 's'}. Transfers move money between your own accounts and aren't counted as income or expenses.`
+      ? `${data.transactions.length} transaction${data.transactions.length === 1 ? '' : 's'}.${
+          typeOnly
+            ? ` Only ${typeOnly} transactions are listed; the totals above include every type.`
+            : " Transfers move money between your own accounts and aren't counted as income or expenses."
+        }`
       : undefined,
   );
   if (data.transactions.length === 0) {
@@ -356,7 +398,7 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
       .font(F.regular)
       .fontSize(9.5)
       .fillColor(COLORS.muted)
-      .text('No transactions this month.', PAGE_MARGIN);
+      .text(`No transactions this ${period}.`, PAGE_MARGIN);
   } else {
     doc.font(F.regular).fontSize(8.5);
     doc.table({
@@ -375,7 +417,7 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
                 : `${t.counterpartAccount} → ${t.account}`
               : t.account;
           return [
-            moment(t.date).format('D MMM'),
+            shortDate(t.date),
             t.title,
             isTransfer ? 'Transfer' : t.category,
             account,
@@ -398,7 +440,9 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
       .font(F.regular)
       .fontSize(8)
       .fillColor(COLORS.muted)
-      .text(`Expensify · Statement for ${monthLabel}`, PAGE_MARGIN, y, { lineBreak: false });
+      .text(`Expensify · ${isRange ? 'Report' : 'Statement'} for ${monthLabel}`, PAGE_MARGIN, y, {
+        lineBreak: false,
+      });
     doc.text(`Page ${i - range.start + 1} of ${range.count}`, PAGE_MARGIN, y, {
       width: contentWidth,
       align: 'right',
@@ -408,4 +452,13 @@ export function renderMonthlyStatement(data: StatementData): PDFKit.PDFDocument 
   }
 
   return doc;
+}
+
+function periodTitle(data: StatementData) {
+  if (!data.range) return moment(data.month, 'YYYY-MM').format('MMMM YYYY');
+  const start = moment(data.range.startDate, 'YYYY-MM-DD');
+  const end = moment(data.range.endDate, 'YYYY-MM-DD');
+  if (start.isSame(end, 'day')) return start.format('D MMMM YYYY');
+  if (start.isSame(end, 'year')) return `${start.format('D MMM')} – ${end.format('D MMM YYYY')}`;
+  return `${start.format('D MMM YYYY')} – ${end.format('D MMM YYYY')}`;
 }
