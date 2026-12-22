@@ -32,6 +32,13 @@ export class MigrationController {
     private readonly migrationService: MigrationService,
   ) {}
 
+  @ApiOperation({ summary: 'Counts of old data, so the new app knows whether to offer a copy' })
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Get('summary')
+  async summary(@Req() req: ExpressWithUser) {
+    return this.migrationService.summary(req.user.exp_us_id);
+  }
+
   @ApiOperation({ summary: "Export the signed-in user's data for the local-first app" })
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Get('export')

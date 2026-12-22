@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { DB } from '../../../database/database.constants';
 import { Database } from '../../../database/types/Database';
-import { expensifyUsers } from '../../../database/schemas/schema';
+import { expBankAccounts, expTransactions, expensifyUsers } from '../../../database/schemas/schema';
 
 @Injectable()
 export class MigrationService {
@@ -16,6 +16,32 @@ export class MigrationService {
    * retry, a second phone) keep the original time. Data is NOT deleted here -
    * that is the separate, dated cleanup in plan §9.
    */
+  /**
+   * Cheap check for the new app: does this account have old Expensify data
+   * worth copying? Counts only, no content.
+   */
+  async summary(userId: string) {
+    const [[tx], [acc], [user]] = await Promise.all([
+      this.dbObject.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(expTransactions)
+        .where(and(eq(expTransactions.exp_ts_user_id, userId), isNull(expTransactions.exp_ts_deleted_at))),
+      this.dbObject.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(expBankAccounts)
+        .where(eq(expBankAccounts.exp_ba_user_id, userId)),
+      this.dbObject.db
+        .select({ migratedAt: expensifyUsers.exp_us_migrated_at })
+        .from(expensifyUsers)
+        .where(eq(expensifyUsers.exp_us_id, userId)),
+    ]);
+    return {
+      transactions: tx?.n ?? 0,
+      accounts: acc?.n ?? 0,
+      migratedAt: user?.migratedAt ?? null,
+    };
+  }
+
   async complete(userId: string, counts?: Record<string, number>) {
     await this.dbObject.db
       .update(expensifyUsers)
