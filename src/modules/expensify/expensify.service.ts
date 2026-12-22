@@ -43,6 +43,7 @@ import { GeminiService } from '../../ai/gemini.service';
 import { MerchantAliasesRepository } from '../../database/repositories/MerchantAliases.repository';
 import { AiSummariesRepository } from '../../database/repositories/AiSummaries.repository';
 import { isNoisyTitle, normalizeTransactionTitle } from '../../common/utils/normalize-title.util';
+import { KkDb } from '../../kk-database/kk-db';
 
 const SUPPORTED_CURRENCIES = ['₹', '$', '€', '£', '¥'];
 
@@ -54,6 +55,7 @@ const toUtcIso = (value: string) => moment.utc(value).toISOString();
 @Injectable()
 export class ExpensifyService {
   constructor(
+    private kkDb: KkDb,
     private usersRepository: ExpensifyUserRepository,
     private expensifyTransactionsRepository: ExpensifyTransactionsRepository,
     private expensifyTransactionsCategoryRepository: ExpensifyTransactionsCategoryRepository,
@@ -930,6 +932,12 @@ export class ExpensifyService {
     }
 
     const fileUrls = await this.usersRepository.deleteUserAndData(id);
+
+    // KanakkuKit's synced data is in its own database, so it doesn't cascade
+    // with the user. Logged, not thrown: the account is already gone.
+    await this.kkDb.deleteUserData(id).catch((e) => {
+      console.error('Account deletion: KanakkuKit data cleanup failed', e?.message ?? e);
+    });
 
     // Best-effort, after the data is gone: a storage failure leaves only an
     // orphaned file and must not undo or block the deletion.

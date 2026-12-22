@@ -21,7 +21,9 @@
     "migration:generate": "drizzle-kit generate --custom --config=src/database/config/migration.config.ts",
     "migration:push": "drizzle-kit push --config=src/database/config/migration.config.ts",
     "migration:drop": "drizzle-kit drop --config=src/database/config/migration.config.ts",
-    "migration:run": "tsx ./src/database/scripts/migrate.ts"
+    "migration:run": "tsx ./src/database/scripts/migrate.ts",
+    "kk:migrate": "tsx ./src/kk-database/migrate.ts",
+    "kk:copy-from-kk-rows": "tsx ./src/kk-database/copy-from-kk-rows.ts"
   },
   "dependencies": {
     "@google/genai": "^2.15.0",

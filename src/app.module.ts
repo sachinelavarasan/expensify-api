@@ -15,6 +15,7 @@ import { V2Module } from './modules/v2/v2.module';
 
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { KkDatabaseModule } from './kk-database/kk-db';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { AppService } from './app.service';
       },
     ]),
     DatabaseModule,
+    KkDatabaseModule,
     CommonModule,
     CronjobsModule,
     ExpensifyModule,

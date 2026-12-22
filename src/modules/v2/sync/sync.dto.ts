@@ -13,24 +13,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { KK_TABLE_NAMES, KkTable } from '../../../kk-database/tables';
+
 /** The app's SYNCED_TABLES (lib/db/schema.ts). Anything else is rejected. */
-export const SYNC_TABLES = [
-  'profile',
-  'settings',
-  'categories',
-  'accounts',
-  'transactions',
-  'starred_transactions',
-  'budgets',
-  'recurring_transactions',
-  'debts',
-  'debt_repayments',
-  'goals',
-  'goal_contributions',
-  'merchant_aliases',
-  'ai_summaries',
-] as const;
-export type SyncTable = (typeof SYNC_TABLES)[number];
+export const SYNC_TABLES = KK_TABLE_NAMES;
+export type SyncTable = KkTable;
 
 export const MAX_PUSH_ROWS = 500;
 export const MAX_PULL_ROWS = 1000;

@@ -1,18 +1,19 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import { and, asc, count, eq, gt, inArray, or, sql } from 'drizzle-orm';
+import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 
-import { DB } from '../../../database/database.constants';
-import { Database } from '../../../database/types/Database';
-import { kkRows, kkSyncState } from '../../../database/schemas/schema';
-import { MAX_PULL_ROWS, SyncChangeDto, SyncTable } from './sync.dto';
+import { KkDb } from '../../../kk-database/kk-db';
+import { ColumnType, ident, KK_TABLE_NAMES, KK_TABLES, KkTable } from '../../../kk-database/tables';
+import { MAX_PULL_ROWS, SyncChangeDto } from './sync.dto';
 
 const ROW_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 /** One row's JSON; real rows are well under 1 KB, AI summaries a few KB. */
 const MAX_ROW_BYTES = 64 * 1024;
 const UPSERT_CHUNK = 100;
+/** Handled by the sync code itself, not by the table's column list. */
+const SYNC_FIELDS = new Set(['id', 'updated_at', 'updated_by', 'tombstone']);
 
 type Version = { updated_at: number; updated_by: string };
-type Change = { table: SyncTable; id: string; row: Record<string, unknown> } & Version;
+type Change = { table: KkTable; id: string; row: Record<string, unknown> } & Version;
 
 /**
  * The app's merge rule (lib/sync/merge.ts `remoteWins`), kept identical so the
@@ -28,13 +29,63 @@ export function incomingWins(incoming: Version, current: Version | undefined): b
 
 const key = (table: string, id: string) => `${table}\u0000${id}`;
 
+function fits(type: ColumnType, value: unknown) {
+  if (value === null || value === undefined) return true;
+  return type === 'int' ? Number.isSafeInteger(value) : typeof value === 'string';
+}
+
 /**
- * Server sync for KanakkuKit (app docs/SERVER_SYNC_PLAN.md). Stores the app's
- * rows as JSON; never maps them into the v1 exp_* tables.
+ * Splits an app row into typed column values and `extra`: unknown fields
+ * (a newer app version) and values of the wrong type go to extra, so nothing
+ * the phone sent is ever dropped. On pull, extra is merged back on top.
+ */
+export function splitRow(table: KkTable, row: Record<string, unknown>) {
+  const columns = KK_TABLES[table] as Record<string, ColumnType>;
+  const values: Record<string, unknown> = {};
+  const extra: Record<string, unknown> = {};
+  for (const [name, type] of Object.entries(columns)) {
+    const v = row[name];
+    if (fits(type, v)) values[name] = v ?? null;
+    else {
+      values[name] = null;
+      extra[name] = v;
+    }
+  }
+  const updatedBy = row.updated_by;
+  values.updated_by = updatedBy === null || updatedBy === undefined ? null : updatedBy;
+  if (values.updated_by !== null && typeof values.updated_by !== 'string') {
+    extra.updated_by = updatedBy;
+    values.updated_by = String(updatedBy);
+  }
+  const tombstone = row.tombstone ?? 0;
+  values.tombstone = Number.isSafeInteger(tombstone) ? tombstone : 0;
+  if (values.tombstone !== tombstone) extra.tombstone = tombstone;
+
+  for (const [name, v] of Object.entries(row)) {
+    if (name in columns || SYNC_FIELDS.has(name)) continue;
+    // Unknown (newer app) or server-only names like user_id: kept in extra.
+    extra[name] = v;
+  }
+  return { values, extra };
+}
+
+/**
+ * Server sync for KanakkuKit (app docs/SERVER_SYNC_PLAN.md). Rows go into
+ * KanakkuKit's own database, one real table per app table
+ * (src/kk-database/tables.ts); never into the v1 exp_* tables.
  */
 @Injectable()
 export class SyncService {
-  constructor(@Inject(DB) private readonly dbObject: Database) {}
+  constructor(private readonly kk: KkDb) {}
+
+  private get pool() {
+    this.assertAvailable();
+    return this.kk.pool!;
+  }
+
+  private assertAvailable() {
+    if (!this.kk.pool) throw new ServiceUnavailableException('Sync is not available right now');
+  }
 
   /** Check and normalise one change from the app. */
   private toChange(dto: SyncChangeDto): Change {
@@ -58,7 +109,7 @@ export class SyncService {
 
   /**
    * Store the newer version of each row. One transaction per push, holding
-   * this user's kk_sync_state row lock, so this user's changes get their seq
+   * this user's sync_state row lock, so this user's changes get their seq
    * numbers in commit order and a pull can never skip one.
    */
   async push(userId: string, dtos: SyncChangeDto[]) {
@@ -70,110 +121,174 @@ export class SyncService {
       if (incomingWins(change, batch.get(k))) batch.set(k, change);
     }
     const changes = [...batch.values()];
+    this.assertAvailable();
 
-    return this.dbObject.db.transaction(async (tx) => {
-      await tx.insert(kkSyncState).values({ kk_ss_user_id: userId }).onConflictDoNothing();
-      const locked = await tx.execute(
-        sql`SELECT kk_ss_last_seq FROM kk_sync_state WHERE kk_ss_user_id = ${userId} FOR UPDATE`,
+    return this.kk.transaction(async (client) => {
+      await client.query(
+        'INSERT INTO sync_state (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+        [userId],
       );
-      let seq = Number(locked.rows[0]?.kk_ss_last_seq ?? 0);
-      if (!changes.length) return { accepted: 0, skipped: 0, lastSeq: seq };
+      const locked = await client.query(
+        'SELECT last_seq FROM sync_state WHERE user_id = $1 FOR UPDATE',
+        [userId],
+      );
+      let seq = Number(locked.rows[0]?.last_seq ?? 0);
+      if (!changes.length) return { accepted: 0, skipped: dtos.length, lastSeq: seq };
 
-      // Current versions of the rows in this batch.
-      const byTable = new Map<string, string[]>();
-      for (const c of changes) byTable.set(c.table, [...(byTable.get(c.table) ?? []), c.id]);
-      const existing = await tx
-        .select({
-          table: kkRows.kk_rw_table,
-          id: kkRows.kk_rw_row_id,
-          updated_at: kkRows.kk_rw_updated_at,
-          updated_by: kkRows.kk_rw_updated_by,
-        })
-        .from(kkRows)
-        .where(
-          and(
-            eq(kkRows.kk_rw_user_id, userId),
-            or(
-              ...[...byTable].map(([table, ids]) =>
-                and(eq(kkRows.kk_rw_table, table), inArray(kkRows.kk_rw_row_id, ids)),
-              ),
-            ),
-          ),
+      const byTable = new Map<KkTable, Change[]>();
+      for (const c of changes) byTable.set(c.table, [...(byTable.get(c.table) ?? []), c]);
+
+      let accepted = 0;
+      for (const [table, list] of byTable) {
+        const current = await this.versions(
+          client,
+          table,
+          userId,
+          list.map((c) => c.id),
         );
-      const current = new Map(existing.map((e) => [key(e.table, e.id), e as Version]));
-
-      const winners = changes.filter((c) => incomingWins(c, current.get(key(c.table, c.id))));
-      const values = winners.map((c) => ({
-        kk_rw_user_id: userId,
-        kk_rw_table: c.table,
-        kk_rw_row_id: c.id,
-        kk_rw_data: c.row,
-        kk_rw_updated_at: c.updated_at,
-        kk_rw_updated_by: c.updated_by,
-        kk_rw_seq: ++seq,
-      }));
-
-      for (let i = 0; i < values.length; i += UPSERT_CHUNK) {
-        await tx
-          .insert(kkRows)
-          .values(values.slice(i, i + UPSERT_CHUNK))
-          .onConflictDoUpdate({
-            target: [kkRows.kk_rw_user_id, kkRows.kk_rw_table, kkRows.kk_rw_row_id],
-            set: {
-              kk_rw_data: sql`excluded.kk_rw_data`,
-              kk_rw_updated_at: sql`excluded.kk_rw_updated_at`,
-              kk_rw_updated_by: sql`excluded.kk_rw_updated_by`,
-              kk_rw_seq: sql`excluded.kk_rw_seq`,
-            },
-          });
+        const winners = list.filter((c) => incomingWins(c, current.get(c.id)));
+        for (let i = 0; i < winners.length; i += UPSERT_CHUNK) {
+          const chunk = winners.slice(i, i + UPSERT_CHUNK);
+          await this.upsert(client, table, userId, chunk, () => ++seq);
+        }
+        accepted += winners.length;
       }
 
-      if (values.length) {
-        await tx
-          .update(kkSyncState)
-          .set({ kk_ss_last_seq: seq, kk_ss_updated_at: sql`now()` })
-          .where(eq(kkSyncState.kk_ss_user_id, userId));
+      if (accepted) {
+        await client.query(
+          'UPDATE sync_state SET last_seq = $2, updated_at = now() WHERE user_id = $1',
+          [userId, seq],
+        );
       }
-
       return {
-        accepted: values.length,
+        accepted,
         // Includes duplicates dropped within the batch: the server already
         // has (or just took) a version at least as new.
-        skipped: dtos.length - values.length,
+        skipped: dtos.length - accepted,
         lastSeq: seq,
       };
     });
   }
 
+  private async versions(client: PoolClient, table: KkTable, userId: string, ids: string[]) {
+    const res = await client.query(
+      `SELECT id, updated_at, updated_by FROM ${ident(table)} WHERE user_id = $1 AND id = ANY($2::text[])`,
+      [userId, ids],
+    );
+    return new Map<string, Version>(
+      res.rows.map((r) => [
+        r.id,
+        { updated_at: Number(r.updated_at), updated_by: r.updated_by ?? '' },
+      ]),
+    );
+  }
+
+  private async upsert(
+    client: PoolClient,
+    table: KkTable,
+    userId: string,
+    changes: Change[],
+    nextSeq: () => number,
+  ) {
+    const typed = Object.keys(KK_TABLES[table]);
+    const cols = [
+      'user_id',
+      'id',
+      ...typed,
+      'updated_at',
+      'updated_by',
+      'tombstone',
+      'seq',
+      'extra',
+    ];
+    const params: unknown[] = [];
+    const tuples = changes.map((c) => {
+      const { values, extra } = splitRow(table, c.row);
+      const rowValues = [
+        userId,
+        c.id,
+        ...typed.map((t) => values[t]),
+        c.updated_at,
+        values.updated_by,
+        values.tombstone,
+        nextSeq(),
+        JSON.stringify(extra),
+      ];
+      const start = params.length;
+      params.push(...rowValues);
+      return `(${rowValues.map((_, j) => `$${start + j + 1}`).join(', ')})`;
+    });
+    const updates = cols
+      .filter((c) => c !== 'user_id' && c !== 'id')
+      .map((c) => `${ident(c)} = EXCLUDED.${ident(c)}`)
+      .join(', ');
+    await client.query(
+      `INSERT INTO ${ident(table)} (${cols.map(ident).join(', ')}) VALUES ${tuples.join(', ')}
+       ON CONFLICT (user_id, id) DO UPDATE SET ${updates}`,
+      params,
+    );
+  }
+
   /** Rows changed after `after`, oldest first, grouped by table for the app's mergeRows. */
   async pull(userId: string, after = 0, limit = MAX_PULL_ROWS) {
-    const page = await this.dbObject.db
-      .select({ table: kkRows.kk_rw_table, data: kkRows.kk_rw_data, seq: kkRows.kk_rw_seq })
-      .from(kkRows)
-      .where(and(eq(kkRows.kk_rw_user_id, userId), gt(kkRows.kk_rw_seq, after)))
-      .orderBy(asc(kkRows.kk_rw_seq))
-      .limit(limit + 1);
+    // Each branch is ordered and limited on its (user_id, seq) index; the row
+    // is rebuilt as the app stores it: typed columns, then extra on top.
+    const branches = KK_TABLE_NAMES.map(
+      (t) => `(SELECT '${t}'::text AS t,
+                 (to_jsonb(x) - 'user_id' - 'seq' - 'extra') || x.extra AS data,
+                 x.seq
+          FROM ${ident(t)} x
+          WHERE x.user_id = $1 AND x.seq > $2
+          ORDER BY x.seq LIMIT $3)`,
+    );
+    // Read first: last_seq only grows, so it is >= any cursor this user was
+    // ever given. The app compares it with the `after` it sent.
+    const state = await this.pool.query('SELECT last_seq FROM sync_state WHERE user_id = $1', [
+      userId,
+    ]);
+    const res = await this.pool.query(
+      `SELECT t, data, seq FROM (${branches.join(' UNION ALL ')}) u ORDER BY seq LIMIT $3`,
+      [userId, after, limit + 1],
+    );
 
+    const page = res.rows;
     const done = page.length <= limit;
     const rows = done ? page : page.slice(0, limit);
     const grouped: Record<string, unknown[]> = {};
-    for (const r of rows) (grouped[r.table] ??= []).push(r.data);
+    for (const r of rows) (grouped[r.t] ??= []).push(r.data);
     return {
       rows: grouped,
-      next: rows.length ? rows[rows.length - 1].seq : after,
+      next: rows.length ? Number(rows[rows.length - 1].seq) : after,
       done,
+      // The server's newest change number. Lower than the `after` the app sent
+      // means the server was reset or restored: the app then re-syncs from 0.
+      lastSeq: Number(state.rows[0]?.last_seq ?? 0),
     };
   }
 
   async status(userId: string) {
-    const [state] = await this.dbObject.db
-      .select({ lastSeq: kkSyncState.kk_ss_last_seq, updatedAt: kkSyncState.kk_ss_updated_at })
-      .from(kkSyncState)
-      .where(eq(kkSyncState.kk_ss_user_id, userId));
-    const [{ n }] = await this.dbObject.db
-      .select({ n: count() })
-      .from(kkRows)
-      .where(eq(kkRows.kk_rw_user_id, userId));
-    return { lastSeq: state?.lastSeq ?? 0, rows: Number(n), lastPushAt: state?.updatedAt ?? null };
+    const [state, counts] = await Promise.all([
+      this.pool.query('SELECT last_seq, updated_at FROM sync_state WHERE user_id = $1', [userId]),
+      this.pool.query(
+        `SELECT sum(n)::bigint AS n FROM (${KK_TABLE_NAMES.map(
+          (t) => `SELECT count(*) AS n FROM ${ident(t)} WHERE user_id = $1`,
+        ).join(' UNION ALL ')}) c`,
+        [userId],
+      ),
+    ]);
+    return {
+      lastSeq: Number(state.rows[0]?.last_seq ?? 0),
+      rows: Number(counts.rows[0]?.n ?? 0),
+      lastPushAt: state.rows[0]?.updated_at ?? null,
+    };
+  }
+
+  /**
+   * Everything stored for a user, for account deletion. Accounts live in the
+   * main database, so this can't cascade there: called after the user is
+   * deleted, and safe to call again.
+   */
+  async deleteUserData(userId: string) {
+    await this.kk.deleteUserData(userId);
   }
 }

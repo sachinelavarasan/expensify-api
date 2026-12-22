@@ -57,7 +57,7 @@ export class SyncController {
   }
 }
 
-/** Play requires in-app account deletion. Deletes the user; kk_* rows cascade. */
+/** Play requires in-app account deletion. Deletes the user, then its KanakkuKit data (separate database). */
 @ApiTags('v2 sync')
 @ApiBearerAuth('access-token')
 @UseGuards(AppCheckGuard, InstallThrottlerGuard, JwtUserGuard)
@@ -71,7 +71,7 @@ export class AccountV2Controller {
   @Post('delete')
   delete(@Req() req: AuthedRequest, @Body() dto: DeleteAccountV2Dto) {
     // Same as v1: checks the password when the account has one, deletes the
-    // user (kk_rows / kk_sync_state go with it), then cleans up stored files.
+    // user, then its synced data in the KanakkuKit database, then stored files.
     return this.expensify.deleteAccount(req.user.exp_us_id, dto.password ?? '');
   }
 }
