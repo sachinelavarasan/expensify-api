@@ -113,6 +113,27 @@
       "when": 1796571086285,
       "tag": "0015_add_user_onboarded",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797333691947,
+      "tag": "0016_add_local_first_support",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797927575812,
+      "tag": "0017_add_server_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797931346516,
+      "tag": "0018_add_web_qr_login",
+      "breakpoints": true
     }
   ]
 }

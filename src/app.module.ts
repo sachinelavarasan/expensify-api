@@ -2,7 +2,8 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { ClientIpThrottlerGuard } from './common/client-ip-throttler.guard';
 
 import { DatabaseModule } from './database/database.module';
 import { CommonModule } from './common/common.module';
@@ -10,6 +11,7 @@ import { CronjobsModule } from './cronjobs/cronjobs.module';
 import { ExpensifyModule } from './modules/expensify/expensify.module';
 import { NotificationModule } from './notification/notification.module';
 import { BackupModule } from './backup/backup.module';
+import { V2Module } from './modules/v2/v2.module';
 
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -32,13 +34,14 @@ import { AppService } from './app.service';
     ExpensifyModule,
     NotificationModule,
     BackupModule,
+    V2Module,
   ],
   controllers: [AppController],
   providers: [
     AppService,
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: ClientIpThrottlerGuard,
     },
   ],
 })

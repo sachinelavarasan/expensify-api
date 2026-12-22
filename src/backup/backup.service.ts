@@ -4,8 +4,12 @@ import { eq, inArray } from 'drizzle-orm';
 import { DB } from '../database/database.constants';
 import { Database } from '../database/types/Database';
 import {
+  expAiSummaries,
   expBankAccounts,
   expBudgets,
+  expGoalContributions,
+  expGoals,
+  expMerchantAliases,
   expDebtRepayments,
   expDebts,
   expRecurringTransactions,
@@ -68,6 +72,27 @@ export class BackupService {
       }),
     ]);
 
+    // Added for the local-first migration (plan §9). Plain selects, so the
+    // admin import (which ignores unknown keys) is unaffected.
+    const [goals, merchantAliases, aiSummaries] = await Promise.all([
+      this.dbObject.db.select().from(expGoals).where(eq(expGoals.exp_gl_user_id, userId)),
+      this.dbObject.db
+        .select()
+        .from(expMerchantAliases)
+        .where(eq(expMerchantAliases.exp_ma_user_id, userId)),
+      this.dbObject.db
+        .select()
+        .from(expAiSummaries)
+        .where(eq(expAiSummaries.exp_ais_user_id, userId)),
+    ]);
+    const goalIds = goals.map((goal) => goal.exp_gl_id);
+    const goalContributions = goalIds.length
+      ? await this.dbObject.db
+          .select()
+          .from(expGoalContributions)
+          .where(inArray(expGoalContributions.exp_gc_goal_id, goalIds))
+      : [];
+
     const debtIds = debts.map((debt) => debt.exp_dt_id);
     const debtRepayments = debtIds.length
       ? await this.dbObject.db.query.expDebtRepayments.findMany({
@@ -120,6 +145,14 @@ export class BackupService {
           (repayment) => repayment.exp_dr_debt_id === debt.exp_dt_id,
         ),
       })),
+      goals: goals.map((goal) => ({
+        ...goal,
+        contributions: goalContributions.filter(
+          (contribution) => contribution.exp_gc_goal_id === goal.exp_gl_id,
+        ),
+      })),
+      merchantAliases,
+      aiSummaries,
     };
   }
 

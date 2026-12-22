@@ -30,6 +30,14 @@ export class ExpensifyUserRepository {
     });
   }
 
+  /** Case-insensitive email lookup (sign-up stores emails as typed). Oldest account first. */
+  async getOneByEmailCi(email: string) {
+    return await this.dbObject.db.query.expensifyUsers.findFirst({
+      where: (users) => sql`lower(${users.exp_us_email}) = ${email.toLowerCase()}`,
+      orderBy: (users, { asc }) => [asc(users.exp_us_created_at)],
+    });
+  }
+
   async setOtp(userId: string, args: { hash: string; purpose: string; expiresAt: string }) {
     return this.updateUser(
       {
@@ -62,7 +70,7 @@ export class ExpensifyUserRepository {
       .returning();
   }
 
-  async setPasswordHash(userId: string, hash: string) {
+  async setPasswordHash(userId: string, hash: string | null) {
     return this.updateUser({ exp_us_password_hash: hash }, { exp_user_id: userId });
   }
 

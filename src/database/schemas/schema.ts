@@ -10,6 +10,9 @@ import {
   date,
   integer,
   primaryKey,
+  jsonb,
+  bigint,
+  index,
 } from 'drizzle-orm/pg-core';
 
 export const expensifyUsers = pgTable('exp_users', {
@@ -27,6 +30,9 @@ export const expensifyUsers = pgTable('exp_users', {
   // false only for users who signed up after first-run onboarding existed;
   // the migration marks every earlier user as already onboarded.
   exp_us_onboarded: boolean('exp_us_onboarded').notNull().default(false),
+  // Set when the user moved their data to the local-first app (KanakkuKit).
+  // From then on the v1 write endpoints reject them with 409 MIGRATED.
+  exp_us_migrated_at: timestamp('exp_us_migrated_at', { mode: 'string', withTimezone: true }),
   exp_us_otp_code_hash: text('exp_us_otp_code_hash'),
   exp_us_otp_purpose: varchar('exp_us_otp_purpose', { length: 32 }),
   exp_us_otp_expires_at: timestamp('exp_us_otp_expires_at', {
@@ -399,3 +405,114 @@ export const expAiSummaries = pgTable(
     pk: primaryKey({ columns: [table.exp_ais_user_id, table.exp_ais_month] }),
   }),
 );
+
+// Local-first app installs (no user account): one row per install, keyed by
+// the app's random install id. Only used for announcement push notifications.
+export const expDevices = pgTable('exp_devices', {
+  exp_dv_install_id: varchar('exp_dv_install_id', { length: 64 }).primaryKey(),
+  exp_dv_push_token: varchar('exp_dv_push_token', { length: 255 }).notNull(),
+  exp_dv_platform: varchar('exp_dv_platform', { length: 16 }),
+  exp_dv_app_version: varchar('exp_dv_app_version', { length: 32 }),
+  exp_dv_created_at: timestamp('exp_dv_created_at', { mode: 'string' })
+    .notNull()
+    .default(sql`now()`),
+  exp_dv_updated_at: timestamp('exp_dv_updated_at', { mode: 'string' })
+    .notNull()
+    .default(sql`now()`),
+});
+
+export type SelectExpensifyDevice = InferSelectModel<typeof expDevices>;
+
+// KanakkuKit server sync (docs/SERVER_SYNC_PLAN.md in the app). The app's rows
+// are stored as they are (JSON), one row per (user, table, row id). The server
+// keeps the newer version by the app's own rule: higher updated_at wins, a tie
+// goes to the higher updated_by. kk_rw_seq orders changes per user for pulls.
+export const kkRows = pgTable(
+  'kk_rows',
+  {
+    kk_rw_user_id: uuid('kk_rw_user_id')
+      .notNull()
+      .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
+    kk_rw_table: varchar('kk_rw_table', { length: 48 }).notNull(),
+    kk_rw_row_id: varchar('kk_rw_row_id', { length: 64 }).notNull(),
+    kk_rw_data: jsonb('kk_rw_data').notNull(),
+    kk_rw_updated_at: bigint('kk_rw_updated_at', { mode: 'number' }).notNull(),
+    kk_rw_updated_by: varchar('kk_rw_updated_by', { length: 64 }).notNull().default(''),
+    kk_rw_seq: bigint('kk_rw_seq', { mode: 'number' }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.kk_rw_user_id, table.kk_rw_table, table.kk_rw_row_id] }),
+    userSeq: index('kk_rows_user_seq_idx').on(table.kk_rw_user_id, table.kk_rw_seq),
+  }),
+);
+
+// Per-user change counter; its row is locked while a push writes.
+export const kkSyncState = pgTable('kk_sync_state', {
+  kk_ss_user_id: uuid('kk_ss_user_id')
+    .primaryKey()
+    .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
+  kk_ss_last_seq: bigint('kk_ss_last_seq', { mode: 'number' }).notNull().default(0),
+  kk_ss_updated_at: timestamp('kk_ss_updated_at', { mode: 'string', withTimezone: true })
+    .notNull()
+    .default(sql`now()`),
+});
+
+/**
+ * KanakkuKit signed-in devices: phones (kind 'app') and browsers signed in by
+ * QR (kind 'web'). Tokens carry the session id (`sid`), so "Log out" from
+ * another device takes effect on the next request.
+ */
+export const kkSessions = pgTable(
+  'kk_sessions',
+  {
+    kk_se_id: uuid('kk_se_id').primaryKey().defaultRandom(),
+    kk_se_user_id: uuid('kk_se_user_id')
+      .notNull()
+      .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
+    kk_se_kind: varchar('kk_se_kind', { length: 8 }).notNull(),
+    kk_se_label: varchar('kk_se_label', { length: 120 }).notNull().default(''),
+    kk_se_created_at: timestamp('kk_se_created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .default(sql`now()`),
+    kk_se_last_seen_at: timestamp('kk_se_last_seen_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .default(sql`now()`),
+    kk_se_expires_at: timestamp('kk_se_expires_at', {
+      mode: 'string',
+      withTimezone: true,
+    }).notNull(),
+    kk_se_revoked_at: timestamp('kk_se_revoked_at', { mode: 'string', withTimezone: true }),
+  },
+  (t) => ({ userIdx: index('kk_sessions_user_idx').on(t.kk_se_user_id) }),
+);
+
+/**
+ * Pending QR sign-ins. Only hashes are stored: the code (in the QR) and the
+ * poll token (kept by the web server) are never saved in plain text.
+ * pending -> scanned -> approved -> consumed, or rejected; expired by time.
+ */
+export const kkQrLogins = pgTable(
+  'kk_qr_logins',
+  {
+    kk_ql_id: uuid('kk_ql_id').primaryKey().defaultRandom(),
+    kk_ql_code_hash: varchar('kk_ql_code_hash', { length: 64 }).notNull().unique(),
+    kk_ql_poll_hash: varchar('kk_ql_poll_hash', { length: 64 }).notNull().unique(),
+    kk_ql_status: varchar('kk_ql_status', { length: 16 }).notNull().default('pending'),
+    kk_ql_user_id: uuid('kk_ql_user_id').references(() => expensifyUsers.exp_us_id, {
+      onDelete: 'cascade',
+    }),
+    kk_ql_label: varchar('kk_ql_label', { length: 120 }).notNull().default(''),
+    kk_ql_ip: varchar('kk_ql_ip', { length: 64 }).notNull().default(''),
+    kk_ql_created_at: timestamp('kk_ql_created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .default(sql`now()`),
+    kk_ql_expires_at: timestamp('kk_ql_expires_at', {
+      mode: 'string',
+      withTimezone: true,
+    }).notNull(),
+  },
+  (t) => ({ expiresIdx: index('kk_qr_logins_expires_idx').on(t.kk_ql_expires_at) }),
+);
+
+export type SelectKkRow = InferSelectModel<typeof kkRows>;
+export type SelectKkSession = InferSelectModel<typeof kkSessions>;

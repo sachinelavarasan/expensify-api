@@ -66,7 +66,6 @@ export class ExpensifyAuthService {
     const hash = await bcrypt.hash(code, 10);
     const expiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000).toISOString();
     await this.usersRepository.setOtp(user.exp_us_id, { hash, purpose, expiresAt });
-    console.log('TEMP-TEST-OTP', user.exp_us_email, code); // TODO remove after manual test
     await this.mailService.sendOtpEmail({
       to: user.exp_us_email,
       name: user.exp_us_name,
@@ -203,13 +202,51 @@ export class ExpensifyAuthService {
     return { ...tokens, user: this.sanitizeUser(updatedUser) };
   }
 
+  /**
+   * KanakkuKit "Continue with Google" (/v2/auth/google). The caller has
+   * already verified the Google ID token and that Google verified the email.
+   * Same account as email + password: an existing account with this email is
+   * signed in, otherwise one is created without a password (the user can add
+   * one later with "Forgot password").
+   */
+  async loginWithVerifiedGoogleEmail(profile: { email: string; name: string | null }) {
+    let user = await this.usersRepository.getOneByEmailCi(profile.email);
+    let created = false;
+    if (user?.exp_us_is_deleted) {
+      throw new HttpException('This account was deleted', HttpStatus.FORBIDDEN);
+    }
+    if (!user) {
+      [user] = await this.usersRepository.createUser({
+        exp_us_name: profile.name,
+        exp_us_email: profile.email,
+        exp_us_password_hash: null,
+        exp_us_email_verified: true,
+      });
+      created = true;
+    } else if (!user.exp_us_email_verified) {
+      // Google just proved this person owns the email. A password set by
+      // whoever started this unverified sign-up was never proven, so drop it.
+      await this.usersRepository.setPasswordHash(user.exp_us_id, null);
+      await this.usersRepository.markEmailVerified(user.exp_us_id);
+      await this.usersRepository.clearOtp(user.exp_us_id);
+      user = await this.usersRepository.getOne({ user_id: user.exp_us_id });
+    }
+    const tokens = await this.issueTokens(user);
+    return { ...tokens, user: this.sanitizeUser(user), created };
+  }
+
   async refreshToken(refreshToken: string) {
-    let payload: { exp_us_id: string };
+    let payload: { exp_us_id: string; sid?: string };
     try {
       payload = await this.jwtService.verifyAsync(refreshToken, {
         secret: this.config.get('EXPENSIFY_JWT_REFRESH_SECRET'),
       });
     } catch (e) {
+      throw new HttpException('Invalid or expired refresh token', HttpStatus.UNAUTHORIZED);
+    }
+    // Web (QR sign-in) refresh tokens renew only via /v2/web/refresh, which
+    // checks the session wasn't logged out from the phone.
+    if (payload.sid) {
       throw new HttpException('Invalid or expired refresh token', HttpStatus.UNAUTHORIZED);
     }
     const user = await this.usersRepository.getOne({ user_id: payload.exp_us_id });

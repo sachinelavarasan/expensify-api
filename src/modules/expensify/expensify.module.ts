@@ -14,18 +14,28 @@ import { ConfigService } from '@nestjs/config';
 import { ExpensifyNotificationService } from './expensify-notification.service';
 import { ExpensifyAuthController } from './auth/expensify-auth.controller';
 import { ExpensifyAuthService } from './auth/expensify-auth.service';
+import { MigrationController } from './migration/migration.controller';
+import { MigrationService } from './migration/migration.service';
+import { BackupService } from '../../backup/backup.service';
 
 @Global()
 @Module({
   imports: [JwtModule.register({}), DatabaseModule, MailModule, StorageModule, AiModule],
-  controllers: [ExpensifyController, ExpensifyAuthController],
+  controllers: [ExpensifyController, ExpensifyAuthController, MigrationController],
   providers: [
     ExpensifyService,
     AuthExpensifyMiddleware,
     ExpensifyNotificationService,
     ExpensifyAuthService,
+    MigrationService,
+    BackupService,
   ],
-  exports: [ExpensifyService, AuthExpensifyMiddleware, ExpensifyNotificationService],
+  exports: [
+    ExpensifyService,
+    ExpensifyAuthService,
+    AuthExpensifyMiddleware,
+    ExpensifyNotificationService,
+  ],
 })
 export class ExpensifyModule implements NestModule {
   constructor(private config: ConfigService) {}
@@ -41,6 +51,6 @@ export class ExpensifyModule implements NestModule {
         { path: 'expensify/auth/reset-password', method: RequestMethod.POST },
         { path: 'expensify/auth/refresh-token', method: RequestMethod.POST },
       )
-      .forRoutes(ExpensifyController, ExpensifyAuthController);
+      .forRoutes(ExpensifyController, ExpensifyAuthController, MigrationController);
   }
 }
