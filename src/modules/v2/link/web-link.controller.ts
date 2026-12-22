@@ -18,10 +18,20 @@ import { clientIp } from '../../../common/client-ip';
 import { AppCheckGuard } from '../app-check.guard';
 import { InstallThrottlerGuard } from '../install-throttler.guard';
 import { JwtUserGuard } from '../sync/jwt-user.guard';
-import { QrCodeDto, QrPollDto, QrStartDto, SessionStartDto, WebRefreshDto } from './web-link.dto';
+import {
+  QrCodeDto,
+  QrPollDto,
+  QrStartDto,
+  SessionStartDto,
+  WebGoogleLoginDto,
+  WebPasswordLoginDto,
+  WebRefreshDto,
+} from './web-link.dto';
+import { ExpensifyAuthService } from '../../expensify/auth/expensify-auth.service';
+import { GoogleIdTokenService } from '../sync/google-id-token.service';
 import { SessionService } from './session.service';
 import { WebClientGuard } from './web-client.guard';
-import { WebLinkService } from './web-link.service';
+import { describeBrowser, WebLinkService } from './web-link.service';
 
 type AuthedRequest = {
   user: { exp_us_id: string; exp_us_email: string | null; exp_us_name: string | null };
@@ -48,7 +58,47 @@ export class WebAuthController {
   constructor(
     private readonly link: WebLinkService,
     private readonly sessions: SessionService,
+    private readonly auth: ExpensifyAuthService,
+    private readonly google: GoogleIdTokenService,
   ) {}
+
+  /*
+   * Sign-in without the phone. Same account checks and rate limits as the
+   * phone's own sign-in; the result is an ordinary web session, so it shows in
+   * the phone's Devices list (label says how it signed in) and can be logged
+   * out there. Existing accounts only: an account and its data start on the phone.
+   */
+
+  @ApiOperation({ summary: 'Web sign-in with email and password: a new web session' })
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(200)
+  @Post('login')
+  async passwordLogin(@Body() dto: WebPasswordLoginDto) {
+    const user = await this.auth.verifyPassword({ email: dto.email, password: dto.password });
+    const { accessToken, refreshToken } = await this.sessions.create(
+      user.exp_us_id,
+      user.exp_us_email ?? '',
+      'web',
+      `${describeBrowser(dto.userAgent ?? '')} · email sign-in`,
+    );
+    return { accessToken, refreshToken };
+  }
+
+  @ApiOperation({ summary: 'Web sign-in with Google (existing accounts only): a new web session' })
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @HttpCode(200)
+  @Post('google')
+  async googleLogin(@Body() dto: WebGoogleLoginDto) {
+    const profile = await this.google.verify(dto.idToken);
+    const user = await this.auth.findAccountForGoogleEmail(profile);
+    const { accessToken, refreshToken } = await this.sessions.create(
+      user.exp_us_id,
+      user.exp_us_email ?? '',
+      'web',
+      `${describeBrowser(dto.userAgent ?? '')} · Google sign-in`,
+    );
+    return { accessToken, refreshToken };
+  }
 
   @ApiOperation({
     summary: 'New QR sign-in: the code goes in the QR, the poll token stays on the web server',

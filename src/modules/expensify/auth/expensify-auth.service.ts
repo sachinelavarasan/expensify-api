@@ -152,6 +152,17 @@ export class ExpensifyAuthService {
   }
 
   async login(dto: LoginDto) {
+    const user = await this.verifyPassword(dto);
+    const tokens = await this.issueTokens(user);
+    return { ...tokens, user: this.sanitizeUser(user) };
+  }
+
+  /**
+   * The checks behind email + password sign-in, without issuing tokens: the
+   * phone's login and the web's (/v2/web/login, which makes a web session)
+   * share them.
+   */
+  async verifyPassword(dto: LoginDto) {
     const user = await this.usersRepository.getOne({ email: dto.email });
     if (!user) {
       throw new HttpException('Invalid email or password', HttpStatus.UNAUTHORIZED);
@@ -172,8 +183,10 @@ export class ExpensifyAuthService {
         HttpStatus.FORBIDDEN,
       );
     }
-    const tokens = await this.issueTokens(user);
-    return { ...tokens, user: this.sanitizeUser(user) };
+    if (user.exp_us_is_deleted) {
+      throw new HttpException('Invalid email or password', HttpStatus.UNAUTHORIZED);
+    }
+    return user;
   }
 
   async forgotPassword(dto: ForgotPasswordDto) {
@@ -209,6 +222,28 @@ export class ExpensifyAuthService {
    * signed in, otherwise one is created without a password (the user can add
    * one later with "Forgot password").
    */
+  /**
+   * Web sign-in with Google: existing accounts only (an account and its data
+   * start on the phone). Like the phone's Google sign-in, Google proving the
+   * email verifies an unverified sign-up and drops its unproven password.
+   */
+  async findAccountForGoogleEmail(profile: { email: string }) {
+    const user = await this.usersRepository.getOneByEmailCi(profile.email);
+    if (!user || user.exp_us_is_deleted) {
+      throw new HttpException(
+        { code: 'NO_ACCOUNT', message: 'There’s no KanakkuKit account for this Google email. Create one in the phone app first.' },
+        HttpStatus.NOT_FOUND,
+      );
+    }
+    if (!user.exp_us_email_verified) {
+      await this.usersRepository.setPasswordHash(user.exp_us_id, null);
+      await this.usersRepository.markEmailVerified(user.exp_us_id);
+      await this.usersRepository.clearOtp(user.exp_us_id);
+      return this.usersRepository.getOne({ user_id: user.exp_us_id });
+    }
+    return user;
+  }
+
   async loginWithVerifiedGoogleEmail(profile: { email: string; name: string | null }) {
     let user = await this.usersRepository.getOneByEmailCi(profile.email);
     let created = false;
