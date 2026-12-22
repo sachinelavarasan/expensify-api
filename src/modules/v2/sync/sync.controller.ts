@@ -1,4 +1,14 @@
-import { Body, Controller, Get, HttpCode, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
@@ -6,6 +16,7 @@ import { ExpensifyAuthService } from '../../expensify/auth/expensify-auth.servic
 import { ExpensifyService } from '../../expensify/expensify.service';
 import { AppCheckGuard } from '../app-check.guard';
 import { InstallThrottlerGuard } from '../install-throttler.guard';
+import { WebClientGuard } from '../link/web-client.guard';
 import { GoogleIdTokenService } from './google-id-token.service';
 import { JwtUserGuard } from './jwt-user.guard';
 import {
@@ -17,7 +28,7 @@ import {
 } from './sync.dto';
 import { SyncService } from './sync.service';
 
-type AuthedRequest = { user: { exp_us_id: string } };
+type AuthedRequest = { user: { exp_us_id: string }; sessionKind?: 'app' | 'web' };
 
 /**
  * KanakkuKit server sync. The app writes locally first and calls these when it
@@ -54,6 +65,42 @@ export class SyncController {
   @Get('status')
   status(@Req() req: AuthedRequest) {
     return this.sync.status(req.user.exp_us_id);
+  }
+}
+
+/**
+ * The same sync for the KanakkuKit web app. Browsers have no App Check, so only
+ * the web app's own server may call these (WebClientGuard: shared secret), with
+ * a web session's token from its httpOnly cookie. Same merge rule as the phone:
+ * the web is just another device of the account.
+ */
+@ApiTags('v2 web')
+@ApiBearerAuth('access-token')
+@UseGuards(WebClientGuard, JwtUserGuard)
+@Controller('v2/web/sync')
+export class WebSyncController {
+  constructor(private readonly sync: SyncService) {}
+
+  private webUser(req: AuthedRequest) {
+    if (req.sessionKind !== 'web') throw new ForbiddenException('Web sessions only');
+    return req.user.exp_us_id;
+  }
+
+  @ApiOperation({ summary: 'Store rows changed in the browser (newer version wins)' })
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @HttpCode(200)
+  @Post('push')
+  push(@Req() req: AuthedRequest, @Body() dto: SyncPushDto) {
+    return this.sync.push(this.webUser(req), dto.changes);
+  }
+
+  @ApiOperation({ summary: 'Rows changed after a cursor, oldest first' })
+  @Throttle({ default: { limit: 120, ttl: 60000 } })
+  @Get('pull')
+  pull(@Req() req: AuthedRequest, @Query() query: SyncPullQueryDto) {
+    const after = Number(query.after ?? 0);
+    const limit = Number(query.limit ?? MAX_PULL_ROWS);
+    return this.sync.pull(this.webUser(req), after, limit);
   }
 }
 

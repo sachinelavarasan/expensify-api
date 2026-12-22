@@ -8,7 +8,12 @@ import { InstallThrottlerGuard } from './install-throttler.guard';
 import { V2Controller } from './v2.controller';
 import { V2Service } from './v2.service';
 import { JwtUserGuard } from './sync/jwt-user.guard';
-import { AccountV2Controller, AuthV2Controller, SyncController } from './sync/sync.controller';
+import {
+  AccountV2Controller,
+  AuthV2Controller,
+  SyncController,
+  WebSyncController,
+} from './sync/sync.controller';
 import { GoogleIdTokenService } from './sync/google-id-token.service';
 import { SyncService } from './sync/sync.service';
 import { LinkController, SessionsController, WebAuthController } from './link/web-link.controller';
@@ -28,6 +33,7 @@ import { WebLinkService } from './link/web-link.service';
     AccountV2Controller,
     AuthV2Controller,
     WebAuthController,
+    WebSyncController,
     LinkController,
     SessionsController,
   ],
