@@ -15,6 +15,25 @@ import {
   UpdateDebtDto,
 } from '../../modules/expensify/dto/auth.dto';
 
+// Only these columns come from the request body. Ids, owner, timestamps and
+// deleted_at are server-controlled (the ValidationPipe has no whitelist, so
+// unknown body fields would otherwise reach the database).
+const EDITABLE_DEBT_FIELDS = [
+  'exp_dt_person_name',
+  'exp_dt_direction',
+  'exp_dt_amount',
+  'exp_dt_due_date',
+  'exp_dt_note',
+] as const;
+
+function pickEditable(dto: UpdateDebtDto | CreateDebtDto) {
+  const out: Partial<InsertExpensifyDebts> = {};
+  for (const key of EDITABLE_DEBT_FIELDS) {
+    if (dto[key] !== undefined) (out as Record<string, unknown>)[key] = dto[key];
+  }
+  return out;
+}
+
 @Injectable()
 export class DebtsRepository {
   constructor(
@@ -68,7 +87,10 @@ export class DebtsRepository {
   }
 
   async create(dto: CreateDebtDto) {
-    const data = dto as unknown as InsertExpensifyDebts;
+    const data = {
+      ...pickEditable(dto),
+      exp_dt_user_id: dto.exp_dt_user_id,
+    } as InsertExpensifyDebts;
     const [debt] = await this.dbObject.db.insert(expDebts).values(data).returning();
     return debt;
   }
@@ -78,7 +100,8 @@ export class DebtsRepository {
     if (!current || current.exp_dt_user_id !== userId || current.exp_dt_deleted_at) {
       throw new NotFoundException(`Debt with ID ${id} not found`);
     }
-    const data = dto as unknown as Partial<InsertExpensifyDebts>;
+    const data = pickEditable(dto);
+    if (Object.keys(data).length === 0) return { message: 'Debt updated' };
     await this.dbObject.db.update(expDebts).set(data).where(eq(expDebts.exp_dt_id, id));
     return { message: 'Debt updated' };
   }
@@ -100,7 +123,12 @@ export class DebtsRepository {
     if (!current || current.exp_dt_user_id !== userId || current.exp_dt_deleted_at) {
       throw new NotFoundException(`Debt with ID ${debtId} not found`);
     }
-    const data: InsertExpensifyDebtRepayments = { ...dto, exp_dr_debt_id: debtId };
+    const data: InsertExpensifyDebtRepayments = {
+      exp_dr_amount: dto.exp_dr_amount,
+      exp_dr_date: dto.exp_dr_date,
+      exp_dr_note: dto.exp_dr_note ?? null,
+      exp_dr_debt_id: debtId,
+    };
     const [repayment] = await this.dbObject.db.insert(expDebtRepayments).values(data).returning();
     return repayment;
   }

@@ -1,10 +1,16 @@
 import { Inject } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 
 import { DB } from '../database.constants';
 import { Database } from '../types/Database';
 
-import { expensifyUsers, InsertExpensifyUser } from '../schemas/schema';
+import {
+  expensifyUsers,
+  expNotificationLog,
+  expTransactionCategories,
+  expTransactions,
+  InsertExpensifyUser,
+} from '../schemas/schema';
 
 export class ExpensifyUserRepository {
   constructor(
@@ -21,6 +27,14 @@ export class ExpensifyUserRepository {
         if (args && args.email) conditions.push(eq(expensifyUsers.exp_us_email, args.email));
         return and(conditions);
       },
+    });
+  }
+
+  /** Case-insensitive email lookup (sign-up stores emails as typed). Oldest account first. */
+  async getOneByEmailCi(email: string) {
+    return await this.dbObject.db.query.expensifyUsers.findFirst({
+      where: (users) => sql`lower(${users.exp_us_email}) = ${email.toLowerCase()}`,
+      orderBy: (users, { asc }) => [asc(users.exp_us_created_at)],
     });
   }
 
@@ -56,7 +70,7 @@ export class ExpensifyUserRepository {
       .returning();
   }
 
-  async setPasswordHash(userId: string, hash: string) {
+  async setPasswordHash(userId: string, hash: string | null) {
     return this.updateUser({ exp_us_password_hash: hash }, { exp_user_id: userId });
   }
 
@@ -82,5 +96,43 @@ export class ExpensifyUserRepository {
         ),
       )
       .returning();
+  }
+
+  /**
+   * Permanently deletes a user and all of their data in one transaction.
+   * Deleting the user row cascades to transactions, accounts, budgets,
+   * recurring transactions, debts, goals, starred items, notification tokens,
+   * merchant aliases and AI summaries. Custom categories and the notification
+   * log have no foreign key to the user, so they are removed explicitly
+   * (categories after the transactions that reference them are gone).
+   * Returns the stored file URLs (profile photo, attachments) so the caller can
+   * clean them up after the commit.
+   */
+  async deleteUserAndData(userId: string): Promise<string[]> {
+    return await this.dbObject.db.transaction(async (tx) => {
+      const user = await tx
+        .select({ profileUrl: expensifyUsers.exp_us_profile_url })
+        .from(expensifyUsers)
+        .where(eq(expensifyUsers.exp_us_id, userId));
+      const attachments = await tx
+        .select({ url: expTransactions.exp_ts_attachment_url })
+        .from(expTransactions)
+        .where(
+          and(
+            eq(expTransactions.exp_ts_user_id, userId),
+            isNotNull(expTransactions.exp_ts_attachment_url),
+          ),
+        );
+
+      await tx.delete(expensifyUsers).where(eq(expensifyUsers.exp_us_id, userId));
+      await tx
+        .delete(expTransactionCategories)
+        .where(eq(expTransactionCategories.exp_tc_user_id, userId));
+      await tx.delete(expNotificationLog).where(eq(expNotificationLog.exp_nl_user_id, userId));
+
+      return [user[0]?.profileUrl, ...attachments.map((a) => a.url)].filter(
+        (url): url is string => !!url,
+      );
+    });
   }
 }

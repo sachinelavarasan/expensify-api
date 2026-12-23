@@ -1,9 +1,9 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
-  Header,
   HttpException,
   HttpStatus,
   Param,
@@ -30,10 +30,14 @@ import {
   CreateBudgetDto,
   CopyPreviousMonthBudgetsDto,
   CreateDebtDto,
+  CreateGoalContributionDto,
+  CreateGoalDto,
+  UpdateGoalDto,
   CreateRecurringTransactionDto,
   CreateRepaymentDto,
   CreateStarredTransactionDto,
   CreateTransferDto,
+  DeleteAccountDto,
   ImportRecurringTransactionsDto,
   TransactionDto,
   UpdateBankAccountDto,
@@ -42,7 +46,7 @@ import {
   UpdateRecurringTransactionDto,
 } from './dto/auth.dto';
 import * as ExcelJS from 'exceljs';
-import PDFDocument from 'pdfkit';
+import { renderMonthlyStatement } from './statement/monthly-statement.pdf';
 import moment from 'moment';
 import { Throttle } from '@nestjs/throttler';
 import { normalizeTransactionTitle } from '../../common/utils/normalize-title.util';
@@ -399,6 +403,52 @@ export class ExpensifyController {
     return this.expensifyService.deleteCategory(id, exp_us_id, body?.targetCategoryId);
   }
 
+  @Get('ai/monthly-summary')
+  async getAiMonthlySummary(@Req() req: ExpressWithUser, @Query('month') month?: string) {
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException('month must be in YYYY-MM format');
+    }
+    return this.expensifyService.getAiMonthlySummary(req.user.exp_us_id, month);
+  }
+
+  @Post('ai/monthly-summary')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async generateAiMonthlySummary(
+    @Req() req: ExpressWithUser,
+    @Body() body: { month?: string; currency?: string },
+  ) {
+    const month = body?.month;
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException('month must be in YYYY-MM format');
+    }
+    if (month > moment().format('YYYY-MM')) {
+      throw new BadRequestException('month cannot be in the future');
+    }
+    return this.expensifyService.generateAiMonthlySummary(
+      req.user.exp_us_id,
+      month,
+      typeof body?.currency === 'string' ? body.currency : undefined,
+    );
+  }
+
+  @Post('ai/parse-transaction')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async parseQuickAdd(
+    @Req() req: ExpressWithUser,
+    @Body() body: { text?: string; today?: string },
+  ) {
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (text.length < 3 || text.length > 200) {
+      throw new BadRequestException('Text must be 3 to 200 characters');
+    }
+    // The phone's local date, so "yesterday" means the user's yesterday.
+    const today =
+      typeof body?.today === 'string' && moment(body.today, 'YYYY-MM-DD', true).isValid()
+        ? body.today
+        : moment().format('YYYY-MM-DD');
+    return this.expensifyService.parseQuickAdd(req.user.exp_us_id, text, today);
+  }
+
   @Post('ai/suggest-category')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async suggestCategory(
@@ -633,9 +683,9 @@ export class ExpensifyController {
     }
   }
 
+  // Same layout as the monthly statement (summary, account balances, spending
+  // by category, largest expenses) for the Export screen's date range/filters.
   @Get('export-pdf')
-  @Header('Content-Type', 'application/pdf')
-  @Header('Content-Disposition', 'attachment; filename=transactions.pdf')
   async exportTransactionsAsPDF(@Req() req: ExpressWithUser, @Res() res: Express.Response) {
     const {
       user: { exp_us_id },
@@ -649,109 +699,78 @@ export class ExpensifyController {
     } = query as {
       startDate: string;
       endDate: string;
-      format?: 'xlsx' | 'csv';
       transaction_type?: 'all' | 'income' | 'expense' | 'transfer';
       accountIds?: string;
     };
 
-    const transactions = await this.expensifyService.getAllTransactions(exp_us_id, {
-      startDate,
-      // exp_ts_date filtering is exclusive on the upper bound, so shift by a day
-      // to include transactions dated on endDate itself (e.g. "today").
-      endDate: moment(endDate).add(1, 'day').format('YYYY-MM-DD'),
-      transaction_type:
-        transaction_type === 'income'
-          ? 2
-          : transaction_type === 'expense'
-            ? 1
-            : transaction_type === 'transfer'
-              ? 3
-              : undefined,
-      accountIds: accountIds ? accountIds.split(',') : undefined,
-    });
-
-    if (!transactions || transactions.length === 0) {
+    const isDate = (d?: string) => !!d && moment(d, 'YYYY-MM-DD', true).isValid();
+    if (!isDate(startDate) || !isDate(endDate) || moment(endDate).isBefore(startDate)) {
       return res
-        .status(204)
-        .json({ message: 'No transactions found for the selected date range.' });
+        .status(400)
+        .json({ error: 'startDate and endDate must be valid YYYY-MM-DD dates' });
     }
 
-    const doc = new PDFDocument({
-      bufferPages: true,
-      size: 'A3',
-      margin: 35,
-    });
-
-    doc.pipe(res);
-
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(18)
-      .fillColor('black')
-      .text(
-        `Transactions Report (${moment(startDate).format('DD/MM/YYYY')} - ${moment(endDate).format('DD/MM/YYYY')})`,
-        { align: 'center' },
-      );
-    doc.moveDown();
-
-    doc
-      .font('Helvetica')
-      .fontSize(12)
-      .table({
-        columnStyles: ['40', '*', '*', '*', '*', '*', '*'],
-        rowStyles: (row) =>
-          row === 0
-            ? {
-                backgroundColor: '#ccc',
-                border: 1,
-              }
-            : {},
-        data: [
-          [
-            {
-              text: 'No',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Account Name',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Title',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Date',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Category',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Transaction Type',
-              font: { family: 'Helvetica-Bold' },
-            },
-            {
-              text: 'Amount',
-              font: { family: 'Helvetica-Bold' },
-            },
-          ],
-          ...transactions.map((t, index) => [
-            String(index + 1),
-            t.exp_ba_name,
-            t.exp_ts_title,
-            moment(t.exp_ts_date + ' ' + t.exp_ts_time, 'YYYY-MM-DD HH:mm').format(
-              'DD/MM/YYYY HH:mm',
-            ) || '',
-            t.exp_ts_category || '',
-            t.exp_ts_transaction_type || '',
-            t.exp_ts_amount,
-          ]),
-        ],
+    try {
+      const data = await this.expensifyService.getRangeStatement(exp_us_id, {
+        startDate,
+        endDate,
+        accountIds: accountIds ? accountIds.split(',').filter(Boolean) : undefined,
+        transactionType:
+          transaction_type === 'income'
+            ? 2
+            : transaction_type === 'expense'
+              ? 1
+              : transaction_type === 'transfer'
+                ? 3
+                : undefined,
       });
 
-    doc.end();
+      // App shows "No Data" on 204 - keep that behaviour for an empty list.
+      if (data.transactions.length === 0) {
+        return res
+          .status(204)
+          .json({ message: 'No transactions found for the selected date range.' });
+      }
+
+      const doc = renderMonthlyStatement(data);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="transactions-${startDate}-to-${endDate}.pdf"`,
+      );
+      doc.pipe(res);
+      doc.end();
+    } catch (error) {
+      console.error(error);
+      return res.status(500).json({ error: 'Could not generate the report' });
+    }
+  }
+  // Monthly statement (summary, accounts, categories vs budget, transactions).
+  // Read-only.
+  @Get('statement-pdf')
+  async exportMonthlyStatement(@Req() req: ExpressWithUser, @Res() res: Express.Response) {
+    const {
+      user: { exp_us_id },
+      query,
+    } = req;
+    const { month } = query as { month?: string };
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      return res.status(400).json({ error: 'month must be in YYYY-MM format' });
+    }
+    try {
+      const data = await this.expensifyService.getMonthlyStatement(exp_us_id, month);
+      const doc = renderMonthlyStatement(data);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="expensify-statement-${month}.pdf"`,
+      );
+      doc.pipe(res);
+      doc.end();
+    } catch (error) {
+      console.error(error);
+      return res.status(500).json({ error: 'Could not generate the statement' });
+    }
   }
   @Post('enable-notification')
   async enablePush(
@@ -847,6 +866,23 @@ export class ExpensifyController {
     } catch (error) {
       console.log(error);
       return res.status(400).json({ error: error.message });
+    }
+  }
+  // POST (not DELETE) so the password travels in a normal JSON body.
+  // Tight limit: each attempt is a password guess.
+  @Post('account/delete')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async deleteAccount(
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+    @Body() body: DeleteAccountDto,
+  ) {
+    try {
+      const result = await this.expensifyService.deleteAccount(req.user.exp_us_id, body.password);
+      return res.status(200).json(result);
+    } catch (error) {
+      const status = error instanceof HttpException ? error.getStatus() : 500;
+      return res.status(status).json({ error: error.message });
     }
   }
   @Delete('profile/image')
@@ -954,14 +990,36 @@ export class ExpensifyController {
       .map((r) => ({ ...r, errors: r.errors.join(', ') }));
     // console.log(invalidRows);
 
+    // Merchant cleanup: rules + (for still-noisy bank text only) one batched,
+    // cached Gemini call. Fails soft to the rule-cleaned title.
+    const cleanTitles = await this.expensifyService.cleanMerchantTitles(
+      req.user.exp_us_id,
+      processed.filter((r) => r.status === 'valid').map((r) => r.title),
+    );
+
     const validRows = processed
       .filter((r) => r.status === 'valid')
-      .map((r) => ({ ...r, errors: '' }));
+      .map((r) => {
+        const cleaned = cleanTitles.get(r.title);
+        if (!cleaned || cleaned === r.title.trim()) {
+          return { ...r, errors: '', original_title: null as string | null };
+        }
+        return {
+          ...r,
+          title: cleaned,
+          // Keep the bank's original text (UPI ref etc.) where nothing else is.
+          note: r.note || r.title,
+          original_title: r.title as string | null,
+          errors: '',
+        };
+      });
     // console.log(validRows);
 
     const dupCandidates = validRows.map((r) => ({
       dupDate: moment(r.date, 'DD/MM/YYYY HH:mm').format('YYYY-MM-DD'),
       dupTitle: normalizeTransactionTitle(r.title),
+      // Rows imported before cleanup existed were saved with the raw title.
+      rawDupTitle: r.original_title ? normalizeTransactionTitle(r.original_title) : null,
     }));
 
     const existingTransactions = await this.expensifyService.findPotentialDuplicates(
@@ -987,13 +1045,14 @@ export class ExpensifyController {
       [];
 
     validRows.forEach((row, idx) => {
-      const { dupDate, dupTitle } = dupCandidates[idx];
-      const match = existingTransactions.find(
-        (tx) =>
-          tx.exp_ts_date === dupDate &&
-          Number(tx.exp_ts_amount) === Number(row.amount) &&
-          normalizeTransactionTitle(tx.exp_ts_title) === dupTitle,
-      );
+      const { dupDate, dupTitle, rawDupTitle } = dupCandidates[idx];
+      const match = existingTransactions.find((tx) => {
+        if (tx.exp_ts_date !== dupDate || Number(tx.exp_ts_amount) !== Number(row.amount)) {
+          return false;
+        }
+        const existingTitle = normalizeTransactionTitle(tx.exp_ts_title);
+        return existingTitle === dupTitle || (!!rawDupTitle && existingTitle === rawDupTitle);
+      });
 
       if (match) {
         possibleDuplicates.push({
@@ -1386,6 +1445,135 @@ export class ExpensifyController {
     } catch (error) {
       console.log(error);
       return res.status(400).json({ error: error.message });
+    }
+  }
+
+  @Get('goals')
+  async getGoals(@Req() req: ExpressWithUser, @Res() res: Express.Response) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.getAllGoals(exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 500).json({ error: error.message });
+    }
+  }
+
+  @Get('goals/:id')
+  async getGoal(
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.getGoal(id, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Post('goals')
+  async createGoal(
+    @Body() dto: CreateGoalDto,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.createGoal(dto, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Put('goals/:id')
+  async updateGoal(
+    @Body() dto: UpdateGoalDto,
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.updateGoal(dto, id, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Delete('goals/:id')
+  async deleteGoal(
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.deleteGoal(id, exp_us_id);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Post('goals/:id/contributions')
+  async addGoalContribution(
+    @Body() dto: CreateGoalContributionDto,
+    @Param('id') id: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.addGoalContribution(id, exp_us_id, dto);
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
+    }
+  }
+
+  @Delete('goals/:id/contributions/:contributionId')
+  async deleteGoalContribution(
+    @Param('id') id: string,
+    @Param('contributionId') contributionId: string,
+    @Req() req: ExpressWithUser,
+    @Res() res: Express.Response,
+  ) {
+    try {
+      const {
+        user: { exp_us_id },
+      } = req;
+      const data = await this.expensifyService.deleteGoalContribution(
+        contributionId,
+        id,
+        exp_us_id,
+      );
+      return res.status(200).json(data);
+    } catch (error) {
+      console.log(error);
+      return res.status(error?.status ?? 400).json({ error: error.message });
     }
   }
 }

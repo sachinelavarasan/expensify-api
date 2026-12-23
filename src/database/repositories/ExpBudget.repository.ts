@@ -39,7 +39,13 @@ export class ExpensifyBudgetRepository {
     if (!current || current.exp_bg_user_id !== userId) {
       throw new NotFoundException(`Budget with ID ${id} not found`);
     }
-    const data = dto as unknown as Partial<InsertExpensifyBudgets>;
+    // Only the editable fields - never spread the request body into SET (an
+    // unknown key crashes drizzle's update builder, and fields like
+    // exp_bg_user_id / exp_bg_date must not be changeable from here).
+    const data: Partial<InsertExpensifyBudgets> = {
+      exp_bg_amount: String(dto.exp_bg_amount),
+      ...(typeof dto.exp_bg_rollover === 'boolean' ? { exp_bg_rollover: dto.exp_bg_rollover } : {}),
+    };
     await this.dbObject.db
       .update(expBudgets)
       .set(data)
@@ -57,6 +63,7 @@ export class ExpensifyBudgetRepository {
       .select({
         exp_bg_category_id: expBudgets.exp_bg_category_id,
         exp_bg_amount: expBudgets.exp_bg_amount,
+        exp_bg_rollover: expBudgets.exp_bg_rollover,
       })
       .from(expBudgets)
       .where(
@@ -89,6 +96,7 @@ export class ExpensifyBudgetRepository {
         exp_bg_user_id: userId,
         exp_bg_category_id: b.exp_bg_category_id,
         exp_bg_amount: b.exp_bg_amount,
+        exp_bg_rollover: b.exp_bg_rollover,
         exp_bg_date: targetStart,
       })) as InsertExpensifyBudgets[];
 

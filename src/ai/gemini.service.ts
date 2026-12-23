@@ -19,7 +19,10 @@ export class GeminiService {
   // Fails soft: any error, timeout, or missing API key returns null instead of
   // throwing, since callers use this for optional AI suggestions that must
   // never block or error out the underlying user action.
-  async generateText(prompt: string): Promise<string | null> {
+  async generateText(
+    prompt: string,
+    options: { json?: boolean; timeoutMs?: number } = {},
+  ): Promise<string | null> {
     if (!this.client) {
       this.logger.warn('GEMINI_API_KEY not configured; skipping Gemini call');
       return null;
@@ -27,9 +30,16 @@ export class GeminiService {
 
     try {
       const result = await Promise.race([
-        this.client.models.generateContent({ model: this.model, contents: prompt }),
+        this.client.models.generateContent({
+          model: this.model,
+          contents: prompt,
+          ...(options.json ? { config: { responseMimeType: 'application/json' } } : {}),
+        }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Gemini request timed out')), REQUEST_TIMEOUT_MS),
+          setTimeout(
+            () => reject(new Error('Gemini request timed out')),
+            options.timeoutMs ?? REQUEST_TIMEOUT_MS,
+          ),
         ),
       ]);
       return result.text?.trim() || null;
