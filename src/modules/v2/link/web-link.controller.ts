@@ -145,6 +145,21 @@ export class WebAuthController {
     if (req.sessionKind !== 'web') throw new ForbiddenException('Web sessions only');
     return { email: req.user.exp_us_email, name: req.user.exp_us_name };
   }
+
+  /*
+   * Read-only: a browser may see which phones and computers are signed in
+   * (so a newly linked computer shows up in its Settings), but signing a
+   * device out stays phone-only (SessionsController).
+   */
+  @ApiOperation({ summary: 'Phones and browsers signed in to this account (read-only)' })
+  @ApiBearerAuth('access-token')
+  @UseGuards(JwtUserGuard)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @Get('sessions')
+  listSessions(@Req() req: AuthedRequest) {
+    if (req.sessionKind !== 'web') throw new ForbiddenException('Web sessions only');
+    return this.sessions.list(req.user.exp_us_id, req.sessionId);
+  }
 }
 
 /** The phone side of QR sign-in: read a scanned code, then approve or decline. */
