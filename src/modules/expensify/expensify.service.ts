@@ -938,6 +938,9 @@ export class ExpensifyService {
     await this.kkDb.deleteUserData(id).catch((e) => {
       console.error('Account deletion: KanakkuKit data cleanup failed', e?.message ?? e);
     });
+    await this.storageService.deleteAllReceipts(id).catch((e) => {
+      console.warn('Account deletion: receipt cleanup failed', e?.message ?? e);
+    });
 
     // Best-effort, after the data is gone: a storage failure leaves only an
     // orphaned file and must not undo or block the deletion.

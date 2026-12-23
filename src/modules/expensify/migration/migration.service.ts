@@ -1,9 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 
 import { DB } from '../../../database/database.constants';
 import { Database } from '../../../database/types/Database';
 import { expBankAccounts, expTransactions, expensifyUsers } from '../../../database/schemas/schema';
+
+/** Ids per table returned by summary() for the "already on the phone?" check. */
+const SAMPLE_IDS = 50;
 
 @Injectable()
 export class MigrationService {
@@ -21,7 +24,7 @@ export class MigrationService {
    * worth copying? Counts only, no content.
    */
   async summary(userId: string) {
-    const [[tx], [acc], [user]] = await Promise.all([
+    const [[tx], [acc], [user], txSample, accSample] = await Promise.all([
       this.dbObject.db
         .select({ n: sql<number>`count(*)::int` })
         .from(expTransactions)
@@ -34,11 +37,28 @@ export class MigrationService {
         .select({ migratedAt: expensifyUsers.exp_us_migrated_at })
         .from(expensifyUsers)
         .where(eq(expensifyUsers.exp_us_id, userId)),
+      // A sample of ids (no content) so the app can tell whether this data is
+      // already on the phone, instead of guessing from counts: local entries
+      // made in the new app say nothing about the old ones.
+      this.dbObject.db
+        .select({ id: expTransactions.exp_ts_id })
+        .from(expTransactions)
+        .where(and(eq(expTransactions.exp_ts_user_id, userId), isNull(expTransactions.exp_ts_deleted_at)))
+        .orderBy(desc(expTransactions.exp_ts_created_at))
+        .limit(SAMPLE_IDS),
+      this.dbObject.db
+        .select({ id: expBankAccounts.exp_ba_id })
+        .from(expBankAccounts)
+        .where(eq(expBankAccounts.exp_ba_user_id, userId))
+        .orderBy(desc(expBankAccounts.exp_ba_created_at))
+        .limit(SAMPLE_IDS),
     ]);
     return {
       transactions: tx?.n ?? 0,
       accounts: acc?.n ?? 0,
       migratedAt: user?.migratedAt ?? null,
+      sampleTransactionIds: txSample.map((r) => r.id),
+      sampleAccountIds: accSample.map((r) => r.id),
     };
   }
 

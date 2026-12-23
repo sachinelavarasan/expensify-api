@@ -270,16 +270,21 @@ export class SyncService {
     const [state, counts] = await Promise.all([
       this.pool.query('SELECT last_seq, updated_at FROM sync_state WHERE user_id = $1', [userId]),
       this.pool.query(
-        `SELECT sum(n)::bigint AS n FROM (${KK_TABLE_NAMES.map(
-          (t) => `SELECT count(*) AS n FROM ${ident(t)} WHERE user_id = $1`,
-        ).join(' UNION ALL ')}) c`,
+        KK_TABLE_NAMES.map(
+          (t) => `SELECT '${t}' AS t, count(*) AS n FROM ${ident(t)} WHERE user_id = $1`,
+        ).join(' UNION ALL '),
         [userId],
       ),
     ]);
+    // Per table too (additive), so a phone restoring the account can show
+    // real "4,820 / 7,120" progress. Counts include deleted rows, like a pull.
+    const tables: Record<string, number> = {};
+    for (const r of counts.rows) tables[r.t] = Number(r.n ?? 0);
     return {
       lastSeq: Number(state.rows[0]?.last_seq ?? 0),
-      rows: Number(counts.rows[0]?.n ?? 0),
+      rows: Object.values(tables).reduce((a, b) => a + b, 0),
       lastPushAt: state.rows[0]?.updated_at ?? null,
+      tables,
     };
   }
 

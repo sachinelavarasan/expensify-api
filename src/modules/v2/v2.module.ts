@@ -6,6 +6,8 @@ import { AiModule } from '../../ai/ai.module';
 import { AppCheckGuard } from './app-check.guard';
 import { InstallThrottlerGuard } from './install-throttler.guard';
 import { V2Controller } from './v2.controller';
+import { ReceiptsController } from './receipts/receipts.controller';
+import { StorageModule } from '../../storage/storage.module';
 import { V2Service } from './v2.service';
 import { JwtUserGuard } from './sync/jwt-user.guard';
 import {
@@ -26,7 +28,7 @@ import { WebLinkService } from './link/web-link.service';
  * account-less; /v2/sync and /v2/account need the user's access token.
  */
 @Module({
-  imports: [JwtModule.register({}), DatabaseModule, AiModule],
+  imports: [JwtModule.register({}), DatabaseModule, AiModule, StorageModule],
   controllers: [
     V2Controller,
     SyncController,
@@ -36,6 +38,7 @@ import { WebLinkService } from './link/web-link.service';
     WebSyncController,
     LinkController,
     SessionsController,
+    ReceiptsController,
   ],
   providers: [
     V2Service,

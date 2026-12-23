@@ -21,6 +21,24 @@ const ALLOWED_ATTACHMENT_TYPES = [
 const CLOUDINARY_URL_PATTERN =
   /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/v\d+\/(.+)\.[a-zA-Z0-9]+$/;
 
+// KanakkuKit receipts (v2). Unlike the v1 uploads above these are NOT public:
+// type "authenticated" means Cloudinary serves them only through a signed,
+// short-lived download link. resource_type "raw" keeps the exact bytes (no
+// image processing) and treats PDFs like any other file. One folder per user;
+// the user id always comes from the verified token.
+const MAX_RECEIPT_BYTES = 1 * 1024 * 1024;
+const RECEIPT_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'application/pdf',
+]);
+/** The phone's own key for a receipt: attachments/<uuid>.<ext>. */
+export const RECEIPT_PATH = /^attachments\/[0-9a-fA-F-]{36}\.[a-z0-9]{2,5}$/;
+const RECEIPT_LINK_SECONDS = 10 * 60;
+
 @Injectable()
 export class StorageService {
   private configured = false;
@@ -77,6 +95,90 @@ export class StorageService {
 
   async deleteTransactionAttachment(fileUrl: string): Promise<void> {
     return this.deleteFile(fileUrl);
+  }
+
+  private receiptId(userId: string, path: string) {
+    if (!RECEIPT_PATH.test(path)) {
+      throw new HttpException('Bad receipt path', HttpStatus.BAD_REQUEST);
+    }
+    return `kk-receipts/${userId}/${path.slice('attachments/'.length)}`;
+  }
+
+  /**
+   * Stores one receipt. Idempotent: the same path again (a retry, or a second
+   * phone) keeps the first copy, since a path always names the same file.
+   */
+  async uploadReceipt(userId: string, path: string, mime: string, base64: string) {
+    const publicId = this.receiptId(userId, path);
+    const type = mime.toLowerCase();
+    if (!RECEIPT_TYPES.has(type)) {
+      throw new HttpException('Unsupported receipt type', HttpStatus.BAD_REQUEST);
+    }
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+      throw new HttpException('Invalid receipt data', HttpStatus.BAD_REQUEST);
+    }
+    const bytes = Buffer.from(base64, 'base64').byteLength;
+    if (!bytes || bytes > MAX_RECEIPT_BYTES) {
+      throw new HttpException(
+        'Receipt is too large. Maximum size is 1MB.',
+        HttpStatus.PAYLOAD_TOO_LARGE,
+      );
+    }
+    this.configureCloudinary();
+    try {
+      await cloudinary.uploader.upload(`data:${type};base64,${base64}`, {
+        public_id: publicId,
+        resource_type: 'raw',
+        type: 'authenticated',
+        asset_folder: 'kk-receipts',
+        overwrite: false,
+      });
+    } catch (e) {
+      throw new HttpException('Failed to store receipt', HttpStatus.BAD_GATEWAY);
+    }
+    return { stored: true };
+  }
+
+  /**
+   * Short-lived signed download links (no API call: signed locally). A path
+   * that was never uploaded gets a link that answers 404; the phone retries
+   * later, once the phone that has the receipt has uploaded it.
+   */
+  receiptLinks(userId: string, paths: string[]) {
+    this.configureCloudinary();
+    const expiresAt = Math.floor(Date.now() / 1000) + RECEIPT_LINK_SECONDS;
+    const links: Record<string, string> = {};
+    for (const path of paths) {
+      links[path] = cloudinary.utils.private_download_url(this.receiptId(userId, path), '', {
+        resource_type: 'raw',
+        type: 'authenticated',
+        expires_at: expiresAt,
+      });
+    }
+    return { links, expiresAt };
+  }
+
+  /** Receipts removed on the phone (deleted forever, or replaced). Missing ones are fine. */
+  async deleteReceipts(userId: string, paths: string[]) {
+    if (!paths.length) return { deleted: 0 };
+    const ids = paths.map((p) => this.receiptId(userId, p));
+    this.configureCloudinary();
+    try {
+      await cloudinary.api.delete_resources(ids, { resource_type: 'raw', type: 'authenticated' });
+    } catch (e) {
+      throw new HttpException('Failed to delete receipts', HttpStatus.BAD_GATEWAY);
+    }
+    return { deleted: ids.length };
+  }
+
+  /** Account deletion: every receipt of the user. */
+  async deleteAllReceipts(userId: string) {
+    if (!/^[0-9a-fA-F-]{36}$/.test(userId)) return;
+    this.configureCloudinary();
+    await cloudinary.api.delete_resources_by_prefix(`kk-receipts/${userId}/`, {
+      resource_type: 'raw',
+      type: 'authenticated',
+    });
   }
 
   async uploadProfileImage(userId: string, imageBase64: string): Promise<string> {
