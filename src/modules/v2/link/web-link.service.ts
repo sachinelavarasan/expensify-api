@@ -1,11 +1,10 @@
-import { ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, GoneException, Injectable } from '@nestjs/common';
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { createHash, randomBytes } from 'crypto';
 
-import { DB } from '../../../database/database.constants';
-import { Database } from '../../../database/types/Database';
 import { ExpensifyUserRepository } from '../../../database/repositories/ExpensifyUser.repository';
-import { kkQrLogins } from '../../../database/schemas/schema';
+import { KkDb } from '../../../kk-database/kk-db';
+import { kkQrLogins } from '../../../kk-database/kk-schema';
 import { SessionService } from './session.service';
 
 /** How long a QR code can be scanned before the web page shows a new one. */
@@ -62,13 +61,14 @@ export function describeBrowser(userAgent: string): string {
 @Injectable()
 export class WebLinkService {
   constructor(
-    @Inject(DB) private readonly dbObject: Database,
+    private readonly kk: KkDb,
     private readonly users: ExpensifyUserRepository,
     private readonly sessions: SessionService,
   ) {}
 
+  // QR sign-ins live in the KanakkuKit database (kk-database/kk-schema.ts).
   private get db() {
-    return this.dbObject.db;
+    return this.kk.orm;
   }
 
   // ---- web ----

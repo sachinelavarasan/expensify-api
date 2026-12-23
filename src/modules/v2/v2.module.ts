@@ -10,18 +10,17 @@ import { ReceiptsController } from './receipts/receipts.controller';
 import { StorageModule } from '../../storage/storage.module';
 import { V2Service } from './v2.service';
 import { JwtUserGuard } from './sync/jwt-user.guard';
-import {
-  AccountV2Controller,
-  AuthV2Controller,
-  SyncController,
-  WebSyncController,
-} from './sync/sync.controller';
+import { AccountV2Controller, AuthV2Controller, SyncController } from './sync/sync.controller';
 import { GoogleIdTokenService } from './sync/google-id-token.service';
 import { SyncService } from './sync/sync.service';
 import { LinkController, SessionsController, WebAuthController } from './link/web-link.controller';
 import { SessionService } from './link/session.service';
 import { WebClientGuard } from './link/web-client.guard';
 import { WebLinkService } from './link/web-link.service';
+import { WebTransactionsController } from './web/web-transactions.controller';
+import { WebDataService } from './web/web-data.service';
+import { WebReportsService } from './web/web-reports.service';
+import { WebTransactionsService } from './web/web-transactions.service';
 
 /**
  * API for the local-first app (KanakkuKit). Additive to v1. AI and devices are
@@ -35,7 +34,7 @@ import { WebLinkService } from './link/web-link.service';
     AccountV2Controller,
     AuthV2Controller,
     WebAuthController,
-    WebSyncController,
+    WebTransactionsController,
     LinkController,
     SessionsController,
     ReceiptsController,
@@ -48,6 +47,9 @@ import { WebLinkService } from './link/web-link.service';
     InstallThrottlerGuard,
     JwtUserGuard,
     WebLinkService,
+    WebTransactionsService,
+    WebReportsService,
+    WebDataService,
     SessionService,
     WebClientGuard,
   ],

@@ -134,6 +134,13 @@
       "when": 1797931346516,
       "tag": "0018_add_web_qr_login",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798025530696,
+      "tag": "0019_drop_kk_rows_and_sync_state",
+      "breakpoints": true
     }
   ]
 }

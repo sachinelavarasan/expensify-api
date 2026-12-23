@@ -1,6 +1,5 @@
 import {
   ConflictException,
-  Inject,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -9,10 +8,9 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 
-import { DB } from '../../../database/database.constants';
-import { Database } from '../../../database/types/Database';
 import { ExpensifyUserRepository } from '../../../database/repositories/ExpensifyUser.repository';
-import { kkSessions } from '../../../database/schemas/schema';
+import { KkDb } from '../../../kk-database/kk-db';
+import { kkSessions } from '../../../kk-database/kk-schema';
 
 export type SessionKind = 'app' | 'web';
 
@@ -41,14 +39,15 @@ export type SessionTokens = { accessToken: string; refreshToken: string };
 @Injectable()
 export class SessionService {
   constructor(
-    @Inject(DB) private readonly dbObject: Database,
+    private readonly kk: KkDb,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly users: ExpensifyUserRepository,
   ) {}
 
+  // Sessions live in the KanakkuKit database (kk-database/kk-schema.ts).
   private get db() {
-    return this.dbObject.db;
+    return this.kk.orm;
   }
 
   async create(userId: string, email: string, kind: SessionKind, label: string) {
@@ -100,7 +99,10 @@ export class SessionService {
       // and asks to sign in again. Only an unexpired session counts, so an
       // old token can't trigger a wipe long after the fact.
       const [ended] = await this.db
-        .select({ revokedAt: kkSessions.kk_se_revoked_at })
+        .select({
+          revokedAt: kkSessions.kk_se_revoked_at,
+          reason: kkSessions.kk_se_revoke_reason,
+        })
         .from(kkSessions)
         .where(
           and(
@@ -110,7 +112,9 @@ export class SessionService {
             gt(kkSessions.kk_se_expires_at, sql`now()`),
           ),
         );
-      if (ended?.revokedAt) {
+      // Ended to make room under the device cap: not a sign-out anyone asked
+      // for, so the phone keeps its data and just asks to sign in again.
+      if (ended?.revokedAt && ended.reason !== 'limit') {
         throw new UnauthorizedException({
           code: 'SESSION_REVOKED',
           message: 'This device was signed out from another device',
@@ -186,7 +190,7 @@ export class SessionService {
   async revokeOthers(userId: string, keepId?: string) {
     await this.db
       .update(kkSessions)
-      .set({ kk_se_revoked_at: sql`now()` })
+      .set({ kk_se_revoked_at: sql`now()`, kk_se_revoke_reason: 'user' })
       .where(
         and(
           eq(kkSessions.kk_se_user_id, userId),
@@ -205,7 +209,7 @@ export class SessionService {
   private async end(userId: string, sessionId: string) {
     const [row] = await this.db
       .update(kkSessions)
-      .set({ kk_se_revoked_at: sql`now()` })
+      .set({ kk_se_revoked_at: sql`now()`, kk_se_revoke_reason: 'user' })
       .where(
         and(
           eq(kkSessions.kk_se_id, sessionId),
@@ -246,7 +250,7 @@ export class SessionService {
     if (extra.length) {
       await this.db
         .update(kkSessions)
-        .set({ kk_se_revoked_at: sql`now()` })
+        .set({ kk_se_revoked_at: sql`now()`, kk_se_revoke_reason: 'limit' })
         .where(inArray(kkSessions.kk_se_id, extra));
     }
   }

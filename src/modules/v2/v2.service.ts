@@ -1,18 +1,10 @@
-import {
-  BadRequestException,
-  HttpException,
-  HttpStatus,
-  Inject,
-  Injectable,
-  Logger,
-} from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import { Expo, ExpoPushMessage } from 'expo-server-sdk';
 import moment from 'moment';
 
-import { DB } from '../../database/database.constants';
-import { Database } from '../../database/types/Database';
-import { expDevices } from '../../database/schemas/schema';
+import { KkDb } from '../../kk-database/kk-db';
+import { kkDevices } from '../../kk-database/kk-schema';
 import { GeminiService } from '../../ai/gemini.service';
 import { isNoisyTitle } from '../../common/utils/normalize-title.util';
 import {
@@ -34,7 +26,8 @@ export class V2Service {
   private readonly expo = new Expo({ accessToken: process.env.EXPO_ACCESS_TOKEN });
 
   constructor(
-    @Inject(DB) private readonly dbObject: Database,
+    // Push tokens live in the KanakkuKit database (kk_devices).
+    private readonly kk: KkDb,
     private readonly gemini: GeminiService,
   ) {}
 
@@ -42,36 +35,36 @@ export class V2Service {
 
   async registerDevice(dto: RegisterDeviceDto) {
     if (!Expo.isExpoPushToken(dto.pushToken)) throw new BadRequestException('Invalid push token');
-    await this.dbObject.db
-      .insert(expDevices)
+    await this.kk.orm
+      .insert(kkDevices)
       .values({
-        exp_dv_install_id: dto.installId,
-        exp_dv_push_token: dto.pushToken,
-        exp_dv_platform: dto.platform ?? null,
-        exp_dv_app_version: dto.appVersion ?? null,
+        kk_dv_install_id: dto.installId,
+        kk_dv_push_token: dto.pushToken,
+        kk_dv_platform: dto.platform ?? null,
+        kk_dv_app_version: dto.appVersion ?? null,
       })
       .onConflictDoUpdate({
-        target: expDevices.exp_dv_install_id,
+        target: kkDevices.kk_dv_install_id,
         set: {
-          exp_dv_push_token: dto.pushToken,
-          exp_dv_platform: dto.platform ?? null,
-          exp_dv_app_version: dto.appVersion ?? null,
-          exp_dv_updated_at: sql`now()`,
+          kk_dv_push_token: dto.pushToken,
+          kk_dv_platform: dto.platform ?? null,
+          kk_dv_app_version: dto.appVersion ?? null,
+          kk_dv_updated_at: sql`now()`,
         },
       });
     return { ok: true };
   }
 
   async removeDevice(installId: string) {
-    await this.dbObject.db.delete(expDevices).where(eq(expDevices.exp_dv_install_id, installId));
+    await this.kk.orm.delete(kkDevices).where(eq(kkDevices.kk_dv_install_id, installId));
     return { ok: true };
   }
 
   /** Announcement to every registered install. Drops tokens Expo rejects. */
   async broadcast(title: string, body: string) {
-    const devices = await this.dbObject.db
-      .select({ id: expDevices.exp_dv_install_id, token: expDevices.exp_dv_push_token })
-      .from(expDevices);
+    const devices = await this.kk.orm
+      .select({ id: kkDevices.kk_dv_install_id, token: kkDevices.kk_dv_push_token })
+      .from(kkDevices);
     const messages: ExpoPushMessage[] = devices
       .filter((d) => Expo.isExpoPushToken(d.token))
       .map((d) => ({ to: d.token, title, body, sound: 'default' }));
@@ -93,7 +86,7 @@ export class V2Service {
       }
     }
     for (const token of stale) {
-      await this.dbObject.db.delete(expDevices).where(eq(expDevices.exp_dv_push_token, token));
+      await this.kk.orm.delete(kkDevices).where(eq(kkDevices.kk_dv_push_token, token));
     }
     return { devices: devices.length, sent, removed: stale.length };
   }
