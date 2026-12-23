@@ -160,7 +160,7 @@ export class BackupService {
     // Resolve by email, not the bundle's id: a backup taken from a different database
     // (staging, another environment, a restored dump) can have the same user under a
     // different exp_us_id. Email is the stable identifier across databases.
-    const existingUser = await this.userRepository.getOne({ email: bundle.user.exp_us_email });
+    const existingUser = await this.userRepository.getOneByEmailCi(bundle.user.exp_us_email);
     if (!existingUser) {
       throw new NotFoundException(
         'User not found; import only restores data onto an existing user, it does not create one',
