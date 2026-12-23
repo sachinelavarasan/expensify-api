@@ -94,7 +94,30 @@ export class SessionService {
         ),
       )
       .returning({ id: kkSessions.kk_se_id });
-    if (!session) throw new UnauthorizedException('Invalid session');
+    if (!session) {
+      // Logged out from another device (Linked devices) vs. merely expired:
+      // the phone clears itself only for the first. Expired keeps its data
+      // and asks to sign in again. Only an unexpired session counts, so an
+      // old token can't trigger a wipe long after the fact.
+      const [ended] = await this.db
+        .select({ revokedAt: kkSessions.kk_se_revoked_at })
+        .from(kkSessions)
+        .where(
+          and(
+            eq(kkSessions.kk_se_id, payload.sid),
+            eq(kkSessions.kk_se_user_id, payload.exp_us_id),
+            eq(kkSessions.kk_se_kind, kind),
+            gt(kkSessions.kk_se_expires_at, sql`now()`),
+          ),
+        );
+      if (ended?.revokedAt) {
+        throw new UnauthorizedException({
+          code: 'SESSION_REVOKED',
+          message: 'This device was signed out from another device',
+        });
+      }
+      throw new UnauthorizedException('Invalid session');
+    }
 
     const user = await this.users.getOne({ user_id: payload.exp_us_id });
     if (!user || user.exp_us_is_deleted) throw new UnauthorizedException('Invalid session');
