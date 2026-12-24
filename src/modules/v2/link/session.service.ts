@@ -179,7 +179,14 @@ export class SessionService {
         ),
       )
       .orderBy(desc(kkSessions.kk_se_last_seen_at));
-    return rows.map((r) => ({ ...r, current: r.id === currentId }));
+    // Timestamps come back as Postgres text; send ISO so every client parses them.
+    const iso = (v: string) => new Date(v).toISOString();
+    return rows.map((r) => ({
+      ...r,
+      createdAt: iso(r.createdAt),
+      lastSeenAt: iso(r.lastSeenAt),
+      current: r.id === currentId,
+    }));
   }
 
   /** Log one device out. */
