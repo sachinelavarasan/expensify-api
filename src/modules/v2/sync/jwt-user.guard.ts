@@ -2,20 +2,22 @@ import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 
-import { ExpensifyUserRepository } from '../../../database/repositories/ExpensifyUser.repository';
+import { asAccountUser, KkUsers } from '../../../kk-database/kk-users';
 import { SessionService } from '../link/session.service';
+import { verifyKkToken } from '../auth/kk-jwt';
 
 /**
- * Signed-in user for the KanakkuKit sync endpoints. Same access token as the
- * v1 app (`/expensify/auth/login`), but unlike the v1 middleware it does not
- * block migrated users: KanakkuKit is where migrated users continue.
+ * Signed-in user for the KanakkuKit endpoints: a KanakkuKit account
+ * (kk_users). Tokens from /v2/auth and /v2/sessions, on KanakkuKit's own
+ * secrets (auth/kk-jwt.ts); Expensify app tokens are refused once those are set.
+ * `req.user` keeps the exp_us_* field names (asAccountUser).
  */
 @Injectable()
 export class JwtUserGuard implements CanActivate {
   constructor(
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
-    private readonly users: ExpensifyUserRepository,
+    private readonly users: KkUsers,
     private readonly sessions: SessionService,
   ) {}
 
@@ -27,9 +29,7 @@ export class JwtUserGuard implements CanActivate {
 
     let payload: { exp_us_id?: string; sid?: string };
     try {
-      payload = await this.jwt.verifyAsync(token, {
-        secret: this.config.get('EXPENSIFY_JWT_ACCESS_SECRET'),
-      });
+      payload = await verifyKkToken(this.jwt, this.config, token, 'access');
     } catch {
       // Expired or bad token: a real 401, the app refreshes and retries.
       throw new UnauthorizedException('Invalid session');
@@ -38,12 +38,13 @@ export class JwtUserGuard implements CanActivate {
 
     // Outside the try: a database error must surface as a 5xx, not a 401,
     // or the app would throw away a valid session.
-    const user = await this.users.getOne({ user_id: payload.exp_us_id });
-    if (!user || user.exp_us_is_deleted) throw new UnauthorizedException('Invalid session');
+    const row = await this.users.byId(payload.exp_us_id);
+    if (!row) throw new UnauthorizedException('Invalid session');
+    const user = asAccountUser(row);
 
     // Session tokens (KanakkuKit phones and QR-linked browsers) name their
     // session: one logged out from another device is refused right away.
-    // Plain v1 tokens have no sid and keep working (Expensify app).
+    // Plain tokens (right after sign-in, before the device swap) have no sid.
     if (payload.sid) {
       const kind = await this.sessions.activeKind(user.exp_us_id, payload.sid);
       if (!kind) throw new UnauthorizedException('Invalid session');

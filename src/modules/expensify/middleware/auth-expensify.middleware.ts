@@ -39,38 +39,13 @@ export class AuthExpensifyMiddleware implements NestMiddleware {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
 
-    // Plan §9 write freeze: once data moved to the local-first app, an old
-    // app version on another phone must not write data that will never reach
-    // the device. Reads, auth, deleting the account and the migration
-    // endpoints themselves still work.
-    if (user.exp_us_migrated_at && !this.allowedAfterMigration(req)) {
-      throw new HttpException(
-        {
-          code: 'MIGRATED',
-          message: 'Your data has moved to the KanakkuKit app. Please continue there.',
-        },
-        HttpStatus.CONFLICT,
-      );
-    }
-
     (req as any).user = user;
     req['user'] = user;
     next();
   }
 
-  private allowedAfterMigration(req: Request) {
-    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
-    const path = (req.originalUrl || req.url || '').split('?')[0].replace(/\/+$/, '');
-    return (
-      /\/expensify\/migration(\/|$)/.test(path) ||
-      /\/expensify\/auth\//.test(path) ||
-      /\/expensify\/account\/delete$/.test(path) ||
-      /\/expensify\/disable-notification$/.test(path)
-    );
-  }
-
   private async tryOwnJwt(token: string) {
-    let payload: { exp_us_id?: string };
+    let payload: { exp_us_id?: string; sid?: string };
     try {
       payload = await this.jwtService.verifyAsync(token, {
         secret: this.config.get('EXPENSIFY_JWT_ACCESS_SECRET'),
@@ -80,6 +55,9 @@ export class AuthExpensifyMiddleware implements NestMiddleware {
       return null;
     }
     if (!payload?.exp_us_id) return null;
+    // A session id means a KanakkuKit device/web session token: KanakkuKit is
+    // a separate app with its own API, so those never work here.
+    if (payload.sid) return null;
     // Deliberately outside the try: a database error (cold start, timeout)
     // must surface as a 5xx, not a 401. As a 401 it made the app refresh a
     // perfectly valid token and then fail the retry with "401", which looked

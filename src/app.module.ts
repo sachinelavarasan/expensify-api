@@ -12,6 +12,7 @@ import { ExpensifyModule } from './modules/expensify/expensify.module';
 import { NotificationModule } from './notification/notification.module';
 import { BackupModule } from './backup/backup.module';
 import { V2Module } from './modules/v2/v2.module';
+import { KkCopyModule } from './kk-copy/kk-copy.module';
 
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -37,6 +38,7 @@ import { KkDatabaseModule } from './kk-database/kk-db';
     NotificationModule,
     BackupModule,
     V2Module,
+    KkCopyModule,
   ],
   controllers: [AppController],
   providers: [

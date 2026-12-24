@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 
-import { DatabaseModule } from '../../database/database.module';
 import { AiModule } from '../../ai/ai.module';
 import { AppCheckGuard } from './app-check.guard';
 import { InstallThrottlerGuard } from './install-throttler.guard';
@@ -10,7 +9,11 @@ import { ReceiptsController } from './receipts/receipts.controller';
 import { StorageModule } from '../../storage/storage.module';
 import { V2Service } from './v2.service';
 import { JwtUserGuard } from './sync/jwt-user.guard';
-import { AccountV2Controller, AuthV2Controller, SyncController } from './sync/sync.controller';
+import { AccountV2Controller, SyncController } from './sync/sync.controller';
+import { KkAuthController } from './auth/kk-auth.controller';
+import { KkAuthService } from './auth/kk-auth.service';
+import { KkUsers } from '../../kk-database/kk-users';
+import { MailModule } from '../../mail/mail.module';
 import { GoogleIdTokenService } from './sync/google-id-token.service';
 import { SyncService } from './sync/sync.service';
 import { LinkController, SessionsController, WebAuthController } from './link/web-link.controller';
@@ -27,12 +30,12 @@ import { WebTransactionsService } from './web/web-transactions.service';
  * account-less; /v2/sync and /v2/account need the user's access token.
  */
 @Module({
-  imports: [JwtModule.register({}), DatabaseModule, AiModule, StorageModule],
+  imports: [JwtModule.register({}), AiModule, StorageModule, MailModule],
   controllers: [
     V2Controller,
     SyncController,
     AccountV2Controller,
-    AuthV2Controller,
+    KkAuthController,
     WebAuthController,
     WebTransactionsController,
     LinkController,
@@ -41,6 +44,8 @@ import { WebTransactionsService } from './web/web-transactions.service';
   ],
   providers: [
     V2Service,
+    KkUsers,
+    KkAuthService,
     SyncService,
     GoogleIdTokenService,
     AppCheckGuard,

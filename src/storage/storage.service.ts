@@ -140,6 +140,26 @@ export class StorageService {
   }
 
   /**
+   * Admin copy from Expensify: Cloudinary fetches the old (public) attachment
+   * itself and stores it as this user's private receipt at `path`. Same
+   * idempotence as uploadReceipt: an existing copy is kept.
+   */
+  async copyReceiptFromUrl(userId: string, path: string, url: string) {
+    const publicId = this.receiptId(userId, path);
+    if (!/^https:\/\//.test(url)) {
+      throw new HttpException('Bad attachment url', HttpStatus.BAD_REQUEST);
+    }
+    this.configureCloudinary();
+    await cloudinary.uploader.upload(url, {
+      public_id: publicId,
+      resource_type: 'raw',
+      type: 'authenticated',
+      asset_folder: 'kk-receipts',
+      overwrite: false,
+    });
+  }
+
+  /**
    * Short-lived signed download links (no API call: signed locally). A path
    * that was never uploaded gets a link that answers 404; the phone retries
    * later, once the phone that has the receipt has uploaded it.

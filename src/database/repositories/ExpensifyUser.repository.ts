@@ -5,13 +5,8 @@ import { DB } from '../database.constants';
 import { Database } from '../types/Database';
 
 import {
-  expBankAccounts,
-  expBudgets,
-  expDebts,
   expensifyUsers,
-  expGoals,
   expNotificationLog,
-  expRecurringTransactions,
   expTransactionCategories,
   expTransactions,
   InsertExpensifyUser,
@@ -143,69 +138,5 @@ export class ExpensifyUserRepository {
         (url): url is string => !!url,
       );
     });
-  }
-
-  /**
-   * Whether the user has anything of their own in Expensify. Sign-up creates
-   * one empty "Main Account", so a single untouched account with a zero
-   * balance doesn't count; any transaction, budget, goal, debt, recurring
-   * payment, custom category or other account does.
-   */
-  async hasExpensifyData(userId: string): Promise<boolean> {
-    const db = this.dbObject.db;
-    const exists = async (q: Promise<unknown[]>) => (await q).length > 0;
-    const owned = await Promise.all([
-      exists(
-        db
-          .select({ id: expTransactions.exp_ts_id })
-          .from(expTransactions)
-          .where(eq(expTransactions.exp_ts_user_id, userId))
-          .limit(1),
-      ),
-      exists(
-        db
-          .select({ id: expBudgets.exp_bg_id })
-          .from(expBudgets)
-          .where(eq(expBudgets.exp_bg_user_id, userId))
-          .limit(1),
-      ),
-      exists(
-        db
-          .select({ id: expGoals.exp_gl_id })
-          .from(expGoals)
-          .where(eq(expGoals.exp_gl_user_id, userId))
-          .limit(1),
-      ),
-      exists(
-        db
-          .select({ id: expDebts.exp_dt_id })
-          .from(expDebts)
-          .where(eq(expDebts.exp_dt_user_id, userId))
-          .limit(1),
-      ),
-      exists(
-        db
-          .select({ id: expRecurringTransactions.exp_rt_id })
-          .from(expRecurringTransactions)
-          .where(eq(expRecurringTransactions.exp_rt_user_id, userId))
-          .limit(1),
-      ),
-      exists(
-        db
-          .select({ id: expTransactionCategories.exp_tc_id })
-          .from(expTransactionCategories)
-          .where(eq(expTransactionCategories.exp_tc_user_id, userId))
-          .limit(1),
-      ),
-    ]);
-    if (owned.some(Boolean)) return true;
-
-    const accounts = await db
-      .select({ name: expBankAccounts.exp_ba_name, balance: expBankAccounts.exp_ba_balance })
-      .from(expBankAccounts)
-      .where(eq(expBankAccounts.exp_ba_user_id, userId));
-    if (accounts.length > 1) return true;
-    const [only] = accounts;
-    return !!only && (only.name !== 'Main Account' || Number(only.balance ?? 0) !== 0);
   }
 }

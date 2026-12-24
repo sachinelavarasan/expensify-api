@@ -43,7 +43,6 @@ import { GeminiService } from '../../ai/gemini.service';
 import { MerchantAliasesRepository } from '../../database/repositories/MerchantAliases.repository';
 import { AiSummariesRepository } from '../../database/repositories/AiSummaries.repository';
 import { isNoisyTitle, normalizeTransactionTitle } from '../../common/utils/normalize-title.util';
-import { KkDb } from '../../kk-database/kk-db';
 
 const SUPPORTED_CURRENCIES = ['₹', '$', '€', '£', '¥'];
 
@@ -55,7 +54,6 @@ const toUtcIso = (value: string) => moment.utc(value).toISOString();
 @Injectable()
 export class ExpensifyService {
   constructor(
-    private kkDb: KkDb,
     private usersRepository: ExpensifyUserRepository,
     private expensifyTransactionsRepository: ExpensifyTransactionsRepository,
     private expensifyTransactionsCategoryRepository: ExpensifyTransactionsCategoryRepository,
@@ -933,14 +931,8 @@ export class ExpensifyService {
 
     const fileUrls = await this.usersRepository.deleteUserAndData(id);
 
-    // KanakkuKit's synced data is in its own database, so it doesn't cascade
-    // with the user. Logged, not thrown: the account is already gone.
-    await this.kkDb.deleteUserData(id).catch((e) => {
-      console.error('Account deletion: KanakkuKit data cleanup failed', e?.message ?? e);
-    });
-    await this.storageService.deleteAllReceipts(id).catch((e) => {
-      console.warn('Account deletion: receipt cleanup failed', e?.message ?? e);
-    });
+    // Expensify only. KanakkuKit is a separate account (its own database and
+    // sign-in), so its data and receipts are left alone.
 
     // Best-effort, after the data is gone: a storage failure leaves only an
     // orphaned file and must not undo or block the deletion.
@@ -952,42 +944,6 @@ export class ExpensifyService {
       ),
     );
     return { message: 'Account deleted' };
-  }
-
-  /**
-   * KanakkuKit's "Delete account": removes everything KanakkuKit stores (its
-   * synced data, receipts and sessions on every device) and leaves Expensify
-   * alone. The shared login is deleted too only when there is no Expensify
-   * data, so someone who uses both apps keeps their Expensify account.
-   */
-  async deleteKanakkuKitAccount(id: string, password: string) {
-    const user = await this.usersRepository.getOne({ user_id: id });
-    if (!user) throw new HttpException('Account not found', HttpStatus.NOT_FOUND);
-    if (user.exp_us_password_hash) {
-      const isMatch = await bcrypt.compare(password ?? '', user.exp_us_password_hash);
-      // 400, not 401: the app treats 401 as an expired session.
-      if (!isMatch) throw new HttpException('Incorrect password', HttpStatus.BAD_REQUEST);
-    }
-
-    // The KanakkuKit data is the point of this call, so a failure here is an
-    // error the app shows, not a log line.
-    await this.kkDb.deleteUserData(id);
-    await this.storageService.deleteAllReceipts(id).catch((e) => {
-      console.warn('KanakkuKit deletion: receipt cleanup failed', e?.message ?? e);
-    });
-
-    const keepLogin = await this.usersRepository.hasExpensifyData(id);
-    if (!keepLogin) {
-      const fileUrls = await this.usersRepository.deleteUserAndData(id);
-      await Promise.all(
-        fileUrls.map((url) =>
-          this.storageService.deleteTransactionAttachment(url).catch((e) => {
-            console.warn('KanakkuKit deletion: file cleanup failed', e?.message ?? e);
-          }),
-        ),
-      );
-    }
-    return { message: 'Account deleted', expensifyKept: keepLogin };
   }
 
   async uploadTransactionAttachment(userId: string, fileBase64: string) {

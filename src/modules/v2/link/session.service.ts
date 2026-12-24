@@ -8,9 +8,10 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 
-import { ExpensifyUserRepository } from '../../../database/repositories/ExpensifyUser.repository';
 import { KkDb } from '../../../kk-database/kk-db';
 import { kkSessions } from '../../../kk-database/kk-schema';
+import { KkUsers } from '../../../kk-database/kk-users';
+import { kkSecret, verifyKkToken } from '../auth/kk-jwt';
 
 export type SessionKind = 'app' | 'web';
 
@@ -33,8 +34,8 @@ export type SessionTokens = { accessToken: string; refreshToken: string };
  * QR-linked browser gets a session row; its tokens carry the id (`sid`), and
  * JwtUserGuard refuses tokens of a session that was logged out.
  *
- * Plain v1 tokens (no sid) still work, so the Expensify app is unaffected;
- * KanakkuKit swaps them for a phone session right after signing in.
+ * Sign-in returns plain tokens (no sid); the phone swaps them for a session
+ * right away. Secrets: auth/kk-jwt.ts (KanakkuKit's own, not Expensify's).
  */
 @Injectable()
 export class SessionService {
@@ -42,7 +43,7 @@ export class SessionService {
     private readonly kk: KkDb,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
-    private readonly users: ExpensifyUserRepository,
+    private readonly users: KkUsers,
   ) {}
 
   // Sessions live in the KanakkuKit database (kk-database/kk-schema.ts).
@@ -68,9 +69,7 @@ export class SessionService {
   async refresh(refreshToken: string, kind: SessionKind): Promise<SessionTokens> {
     let payload: RefreshPayload;
     try {
-      payload = await this.jwt.verifyAsync<RefreshPayload>(refreshToken, {
-        secret: this.config.get('EXPENSIFY_JWT_REFRESH_SECRET'),
-      });
+      payload = await verifyKkToken<RefreshPayload>(this.jwt, this.config, refreshToken, 'refresh');
     } catch {
       throw new UnauthorizedException('Invalid session');
     }
@@ -123,18 +122,21 @@ export class SessionService {
       throw new UnauthorizedException('Invalid session');
     }
 
-    const user = await this.users.getOne({ user_id: payload.exp_us_id });
-    if (!user || user.exp_us_is_deleted) throw new UnauthorizedException('Invalid session');
-    return this.issueTokens(user.exp_us_id, user.exp_us_email ?? '', session.id, kind);
+    const user = await this.users.byId(payload.exp_us_id);
+    if (!user) throw new UnauthorizedException('Invalid session');
+    return this.issueTokens(user.kk_us_id, user.kk_us_email, session.id, kind);
   }
 
   /** Sign-out with only a refresh token (web). Unknown or expired tokens are a no-op. */
   async logoutWithRefreshToken(refreshToken: string) {
     try {
-      const payload = await this.jwt.verifyAsync<RefreshPayload>(refreshToken, {
-        secret: this.config.get('EXPENSIFY_JWT_REFRESH_SECRET'),
-        ignoreExpiration: true,
-      });
+      const payload = await verifyKkToken<RefreshPayload>(
+        this.jwt,
+        this.config,
+        refreshToken,
+        'refresh',
+        { ignoreExpiration: true },
+      );
       if (payload?.sid && payload.exp_us_id) await this.end(payload.exp_us_id, payload.sid);
     } catch {
       // Already unusable.
@@ -230,14 +232,14 @@ export class SessionService {
     const accessToken = await this.jwt.signAsync(
       { exp_us_id: userId, email, sid },
       {
-        secret: this.config.get('EXPENSIFY_JWT_ACCESS_SECRET'),
+        secret: kkSecret(this.config, 'access'),
         expiresIn: POLICY[kind].accessSeconds,
       },
     );
     const refreshToken = await this.jwt.signAsync(
       { exp_us_id: userId, sid, typ: kind },
       {
-        secret: this.config.get('EXPENSIFY_JWT_REFRESH_SECRET'),
+        secret: kkSecret(this.config, 'refresh'),
         expiresIn: POLICY[kind].days * 24 * 60 * 60,
       },
     );
