@@ -39,6 +39,9 @@ export class AuthExpensifyMiddleware implements NestMiddleware {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
 
+    // No write freeze after migration: exp_us_migrated_at is informational
+    // only, and migrated users keep full access to the v1 endpoints.
+
     (req as any).user = user;
     req['user'] = user;
     next();

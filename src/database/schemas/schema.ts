@@ -29,7 +29,7 @@ export const expensifyUsers = pgTable('exp_users', {
   // the migration marks every earlier user as already onboarded.
   exp_us_onboarded: boolean('exp_us_onboarded').notNull().default(false),
   // Set when the user moved their data to the local-first app (KanakkuKit).
-  // From then on the v1 write endpoints reject them with 409 MIGRATED.
+  // Informational only: v1 endpoints keep working for migrated users.
   exp_us_migrated_at: timestamp('exp_us_migrated_at', { mode: 'string', withTimezone: true }),
   exp_us_otp_code_hash: text('exp_us_otp_code_hash'),
   exp_us_otp_purpose: varchar('exp_us_otp_purpose', { length: 32 }),
