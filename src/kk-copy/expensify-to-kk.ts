@@ -28,30 +28,103 @@ const cid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0'
 const OTHERS_EXPENSE = cid(100);
 const OTHERS_INCOME = cid(200);
 const TRANSFER = cid(300);
-const DEFAULTS: [string, string, number][] = [
-  [cid(101), 'Food & Dining', 1],
-  [cid(102), 'Groceries', 1],
-  [cid(103), 'Transport', 1],
-  [cid(104), 'Shopping', 1],
-  [cid(105), 'Bills & Utilities', 1],
-  [cid(106), 'Rent', 1],
-  [cid(107), 'Entertainment', 1],
-  [cid(108), 'Health', 1],
-  [cid(109), 'Education', 1],
-  [cid(110), 'Travel', 1],
-  [cid(111), 'Personal Care', 1],
-  [OTHERS_EXPENSE, 'Others', 1],
-  [cid(201), 'Salary', 2],
-  [cid(202), 'Business', 2],
-  [cid(203), 'Freelance', 2],
-  [cid(204), 'Investments', 2],
-  [cid(205), 'Gifts', 2],
-  [cid(206), 'Refunds', 2],
-  [OTHERS_INCOME, 'Others', 2],
-  [TRANSFER, 'Transfer', 3],
+// [id, label, type, icon, colour], as packages/shared/src/categories.ts.
+const DEFAULTS: [string, string, number, string, string][] = [
+  [cid(101), 'Food & Dining', 1, 'restaurant', '#FF7F50'],
+  [cid(102), 'Groceries', 1, 'local-grocery-store', '#228B22'],
+  [cid(103), 'Transport', 1, 'directions-car', '#4682B4'],
+  [cid(104), 'Shopping', 1, 'shopping-bag', '#FF1493'],
+  [cid(105), 'Bills & Utilities', 1, 'receipt-long', '#DAA520'],
+  [cid(106), 'Rent', 1, 'home', '#7851A9'],
+  [cid(107), 'Entertainment', 1, 'movie', '#6A5ACD'],
+  [cid(108), 'Health', 1, 'local-hospital', '#DC143C'],
+  [cid(109), 'Education', 1, 'school', '#4F46E5'],
+  [cid(110), 'Travel', 1, 'flight', '#00BFA6'],
+  [cid(111), 'Personal Care', 1, 'spa', '#B76E79'],
+  [OTHERS_EXPENSE, 'Others', 1, 'more-horiz', '#808000'],
+  [cid(201), 'Salary', 2, 'payments', '#068836'],
+  [cid(202), 'Business', 2, 'business-center', '#2E8B57'],
+  [cid(203), 'Freelance', 2, 'work', '#4CAF50'],
+  [cid(204), 'Investments', 2, 'trending-up', '#22C55E'],
+  [cid(205), 'Gifts', 2, 'card-giftcard', '#F472B6'],
+  [cid(206), 'Refunds', 2, 'replay', '#7B61FF'],
+  [OTHERS_INCOME, 'Others', 2, 'more-horiz', '#808000'],
+  [TRANSFER, 'Transfer', 3, 'swap-horiz', '#2A3B8F'],
 ];
-const othersFor = (type: number) =>
+/** KanakkuKit's built-in categories (fixed ids every phone seeds). */
+export const isBuiltInCategoryId = (id: string) => DEFAULTS.some(([d]) => d === id);
+
+export const othersFor = (type: number) =>
   type === 3 ? TRANSFER : type === 2 ? OTHERS_INCOME : OTHERS_EXPENSE;
+
+const key = (label: unknown, type: number) =>
+  `${type}:${String(label ?? '')
+    .trim()
+    .toLowerCase()}`;
+
+// Expensify defaults that are KanakkuKit built-ins under another name.
+const ALIASES = new Map<string, string>([
+  [key('Health & Medical', 1), cid(108)],
+  [key('Rent & Housing', 1), cid(106)],
+  [key('Refund', 2), cid(206)],
+]);
+
+// Expensify defaults filed under the wrong type. The app doesn't seed them, so
+// they're copied only for users whose records use them.
+const NOT_APP_DEFAULTS = new Set([
+  key('Salary', 1),
+  key('Medical', 2),
+  key('Online Shopping', 2),
+  key('Restaurant', 2),
+]);
+
+/** The KanakkuKit default with this label + type (case ignored, aliases too), if any. */
+export function kkDefaultFor(label: unknown, type: number): string | null {
+  const k = key(label, type);
+  return DEFAULTS.find(([, dl, dt]) => key(dl, dt) === k)?.[0] ?? ALIASES.get(k) ?? null;
+}
+
+/**
+ * Expensify's default categories (shared rows, no user id) in KanakkuKit, by
+ * fixed id, so the server and the app agree on one id per category:
+ *  - same name + type as a KanakkuKit built-in (Groceries, Others, Transfer...)
+ *    -> that built-in's fixed id; nothing is copied or hidden;
+ *    and the near-duplicates in ALIASES (Health & Medical -> Health...);
+ *  - no KanakkuKit match -> copied under Expensify's own id. The app seeds
+ *    these same ids too (packages/shared/src/categories.ts), so a phone that
+ *    seeded one first and the copy written here are the same row, not two.
+ *    The misfiled ones the app doesn't seed (NOT_APP_DEFAULTS) are copied only
+ *    when `used` (the user's records' shared categories) holds them.
+ * A shared row with an id the phone would refuse maps to Others.
+ */
+export function planDefaultCategories(globals: Any[], used: ReadonlySet<string>, now = Date.now()) {
+  const map = new Map<string, string>();
+  const rows: KkRow[] = [];
+  for (const g of globals) {
+    const type = Number(g.exp_tc_transaction_type) || 1;
+    const builtIn = kkDefaultFor(g.exp_tc_label, type);
+    if (builtIn || !ROW_ID.test(String(g.exp_tc_id))) {
+      map.set(g.exp_tc_id, builtIn ?? othersFor(type));
+      continue;
+    }
+    if (NOT_APP_DEFAULTS.has(key(g.exp_tc_label, type)) && !used.has(g.exp_tc_id)) continue;
+    map.set(g.exp_tc_id, g.exp_tc_id);
+    rows.push({
+      id: g.exp_tc_id,
+      label: g.exp_tc_label,
+      icon: g.exp_tc_icon ?? null,
+      icon_bg_color: g.exp_tc_icon_bg_color ?? null,
+      transaction_type: type,
+      sort_order: Number(g.exp_tc_sort_order) || 1,
+      is_system: 0,
+      tombstone: 0,
+      created_at: toMs(g.exp_tc_created_at, now),
+      updated_at: Math.max(toMs(g.exp_tc_updated_at ?? g.exp_tc_created_at, now), 1),
+      updated_by: COPY_WRITER,
+    });
+  }
+  return { map, rows };
+}
 
 // ------------------------------------------------------------------ helpers
 
@@ -126,7 +199,7 @@ export type MappedBundle = {
   notes: string[];
 };
 
-export function mapBundle(b: Any, now = Date.now()): MappedBundle {
+export function mapBundle(b: Any, now = Date.now(), globals?: Any[]): MappedBundle {
   const by = COPY_WRITER;
   const notes: string[] = [];
   const u: Any = b.user ?? {};
@@ -150,14 +223,20 @@ export function mapBundle(b: Any, now = Date.now()): MappedBundle {
   });
 
   const owned = new Set<string>((b.categories ?? []).map((c: Any) => c.exp_tc_id));
-  const catMap = new Map<string, string>();
+  // All of Expensify's defaults when given (planDefaultCategories), else only
+  // the ones this user's records use, mapped by name (the phone import's rule).
+  const plan = globals
+    ? planDefaultCategories(
+        globals,
+        new Set((b.globalCategoryRefs ?? []).map((r: Any) => String(r.exp_tc_id))),
+        now,
+      )
+    : null;
+  const catMap = new Map<string, string>(plan?.map ?? []);
   for (const ref of b.globalCategoryRefs ?? []) {
+    if (catMap.has(ref.exp_tc_id)) continue;
     const type = Number(ref.exp_tc_transaction_type);
-    const label = String(ref.exp_tc_label ?? '')
-      .trim()
-      .toLowerCase();
-    const match = DEFAULTS.find(([, l, t]) => t === type && l.toLowerCase() === label);
-    catMap.set(ref.exp_tc_id, match?.[0] ?? othersFor(type));
+    catMap.set(ref.exp_tc_id, kkDefaultFor(ref.exp_tc_label, type) ?? othersFor(type));
   }
   const cat = (id: string, type: number) =>
     catMap.get(id) ?? (owned.has(id) ? id : othersFor(type));
@@ -195,6 +274,9 @@ export function mapBundle(b: Any, now = Date.now()): MappedBundle {
       tombstone: 0,
       ...stampOf(c.exp_tc_updated_at, c.exp_tc_created_at),
     });
+  }
+  for (const row of plan?.rows ?? []) {
+    if (!owned.has(row.id)) add('categories', row);
   }
 
   const txs: Any[] = b.transactions ?? [];
@@ -409,6 +491,7 @@ export function mapBundle(b: Any, now = Date.now()): MappedBundle {
     counts: {
       accounts: (b.accounts ?? []).length,
       categories: (b.categories ?? []).length,
+      defaultCategories: plan?.rows.length ?? 0,
       transactions: txs.length,
       starred,
       budgets: (b.budgets ?? []).length,
