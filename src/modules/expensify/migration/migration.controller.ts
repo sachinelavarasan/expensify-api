@@ -47,7 +47,7 @@ export class MigrationController {
     return this.backupService.exportUserData({ userId });
   }
 
-  @ApiOperation({ summary: 'Mark the user as migrated; v1 writes are frozen afterwards' })
+  @ApiOperation({ summary: 'Mark the user as migrated (informational; v1 keeps working)' })
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @HttpCode(200)
   @Post('complete')
