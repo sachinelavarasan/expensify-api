@@ -1,8 +1,13 @@
 export type OtpEmailPurpose = 'signup_verify' | 'password_reset';
 
-const BRAND_PRIMARY = '#6B5DE6';
-const BRAND_PRIMARY_TINT = '#F1EEFF';
-const BRAND_PRIMARY_BORDER = '#E3DEFC';
+/** Which app the email is for. Expensify is the default, so its emails are unchanged. */
+export type EmailBrand = 'expensify' | 'kanakkukit';
+
+const BRANDS: Record<EmailBrand, { name: string; primary: string; tint: string; border: string }> =
+  {
+    expensify: { name: 'Expensify', primary: '#6B5DE6', tint: '#F1EEFF', border: '#E3DEFC' },
+    kanakkukit: { name: 'KanakkuKit', primary: '#2A3B8F', tint: '#EEF0FB', border: '#DADFF5' },
+  };
 
 function escapeHtml(value: string) {
   return value
@@ -13,8 +18,17 @@ function escapeHtml(value: string) {
     .replace(/'/g, '&#39;');
 }
 
-export function otpEmailTemplate(args: { name: string; code: string; purpose: OtpEmailPurpose }) {
+export function otpEmailTemplate(args: {
+  name: string;
+  code: string;
+  purpose: OtpEmailPurpose;
+  brand?: EmailBrand;
+}) {
   const { code, purpose } = args;
+  const brand = BRANDS[args.brand ?? 'expensify'];
+  const BRAND_PRIMARY = brand.primary;
+  const BRAND_PRIMARY_TINT = brand.tint;
+  const BRAND_PRIMARY_BORDER = brand.border;
   const name = escapeHtml(args.name || 'there');
 
   const heading = purpose === 'signup_verify' ? 'Verify your email address' : 'Reset your password';
@@ -25,8 +39,8 @@ export function otpEmailTemplate(args: { name: string; code: string; purpose: Ot
 
   const subject =
     purpose === 'signup_verify'
-      ? 'Your Expensify verification code'
-      : 'Your Expensify password reset code';
+      ? `Your ${brand.name} verification code`
+      : `Your ${brand.name} password reset code`;
 
   const text = `Hi ${args.name || 'there'},\n\n${intro}\n\nYour code: ${code}\n\nThis code expires in 10 minutes. If you didn't request this, you can safely ignore this email.`;
 
@@ -35,7 +49,7 @@ export function otpEmailTemplate(args: { name: string; code: string; purpose: Ot
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width: 480px; margin: 0 auto; background-color: #ffffff; border: 1px solid #ECECEC; border-radius: 12px;">
         <tr>
           <td style="padding: 28px 32px 0 32px;">
-            <span style="font-size: 18px; font-weight: 700; color: ${BRAND_PRIMARY};">Expensify</span>
+            <span style="font-size: 18px; font-weight: 700; color: ${BRAND_PRIMARY};">${brand.name}</span>
           </td>
         </tr>
         <tr>
@@ -63,7 +77,7 @@ export function otpEmailTemplate(args: { name: string; code: string; purpose: Ot
         </tr>
         <tr>
           <td style="padding: 16px 32px; border-top: 1px solid #ECECEC;">
-            <p style="margin: 0; color: #AAAAAA; font-size: 12px;">© ${new Date().getFullYear()} Expensify</p>
+            <p style="margin: 0; color: #AAAAAA; font-size: 12px;">© ${new Date().getFullYear()} ${brand.name}</p>
           </td>
         </tr>
       </table>

@@ -1,11 +1,10 @@
-import { ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, GoneException, Injectable } from '@nestjs/common';
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { createHash, randomBytes } from 'crypto';
 
-import { DB } from '../../../database/database.constants';
-import { Database } from '../../../database/types/Database';
-import { ExpensifyUserRepository } from '../../../database/repositories/ExpensifyUser.repository';
-import { kkQrLogins } from '../../../database/schemas/schema';
+import { KkUsers } from '../../../kk-database/kk-users';
+import { KkDb } from '../../../kk-database/kk-db';
+import { kkQrLogins } from '../../../kk-database/kk-schema';
 import { SessionService } from './session.service';
 
 /** How long a QR code can be scanned before the web page shows a new one. */
@@ -62,13 +61,14 @@ export function describeBrowser(userAgent: string): string {
 @Injectable()
 export class WebLinkService {
   constructor(
-    @Inject(DB) private readonly dbObject: Database,
-    private readonly users: ExpensifyUserRepository,
+    private readonly kk: KkDb,
+    private readonly users: KkUsers,
     private readonly sessions: SessionService,
   ) {}
 
+  // QR sign-ins live in the KanakkuKit database (kk-database/kk-schema.ts).
   private get db() {
-    return this.dbObject.db;
+    return this.kk.orm;
   }
 
   // ---- web ----
@@ -120,20 +120,15 @@ export class WebLinkService {
       .returning({ userId: kkQrLogins.kk_ql_user_id });
     if (!claimed?.userId) return { status: 'expired' as const };
 
-    const user = await this.users.getOne({ user_id: claimed.userId });
-    if (!user || user.exp_us_is_deleted) return { status: 'expired' as const };
+    const user = await this.users.byId(claimed.userId);
+    if (!user) return { status: 'expired' as const };
 
-    const session = await this.sessions.create(
-      user.exp_us_id,
-      user.exp_us_email ?? '',
-      'web',
-      row.label,
-    );
+    const session = await this.sessions.create(user.kk_us_id, user.kk_us_email, 'web', row.label);
     return {
       status: 'approved' as const,
       accessToken: session.accessToken,
       refreshToken: session.refreshToken,
-      user: { email: user.exp_us_email, name: user.exp_us_name },
+      user: { email: user.kk_us_email, name: user.kk_us_name },
     };
   }
 

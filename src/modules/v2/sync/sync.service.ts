@@ -170,6 +170,95 @@ export class SyncService {
     });
   }
 
+  /**
+   * Server-side writes for the web app's plain API (no client-side sync).
+   * Reads the current rows, lets `build` return the new full rows, stamps
+   * them here (updated_at newer than what's stored, so the write always wins
+   * and phones pull it as an ordinary change) and stores them in the same
+   * transaction and seq order as a push. Returns the rows as stored.
+   */
+  async writeRows(
+    userId: string,
+    table: KkTable,
+    ids: string[],
+    updatedBy: string,
+    build: (current: Map<string, Record<string, unknown>>) => Record<string, unknown>[],
+  ): Promise<Record<string, unknown>[]> {
+    this.assertAvailable();
+    return this.kk.transaction(async (client) => {
+      await client.query(
+        'INSERT INTO sync_state (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+        [userId],
+      );
+      const locked = await client.query(
+        'SELECT last_seq FROM sync_state WHERE user_id = $1 FOR UPDATE',
+        [userId],
+      );
+      let seq = Number(locked.rows[0]?.last_seq ?? 0);
+
+      const current = new Map<string, Record<string, unknown>>();
+      for (const row of await this.readRowsWith(client, table, userId, ids)) {
+        current.set(String(row.id), row);
+      }
+      const now = Date.now();
+      const rows = build(current).map((row): Record<string, unknown> & { updated_at: number } => {
+        const before = current.get(String(row.id));
+        return {
+          ...row,
+          updated_at: Math.max(now, Number(before?.updated_at ?? 0) + 1),
+          updated_by: updatedBy,
+          tombstone: Number(row.tombstone ?? 0) ? 1 : 0,
+        };
+      });
+      if (!rows.length) return [];
+      for (const r of rows) {
+        if (typeof r.id !== 'string' || !ROW_ID.test(r.id)) {
+          throw new BadRequestException(`Bad row id in ${table}`);
+        }
+      }
+      for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
+        const chunk = rows.slice(i, i + UPSERT_CHUNK).map((row) => ({
+          table,
+          id: row.id as string,
+          row,
+          updated_at: row.updated_at,
+          updated_by: updatedBy,
+        }));
+        await this.upsert(client, table, userId, chunk, () => ++seq);
+      }
+      await client.query(
+        'UPDATE sync_state SET last_seq = $2, updated_at = now() WHERE user_id = $1',
+        [userId, seq],
+      );
+      return this.readRowsWith(
+        client,
+        table,
+        userId,
+        rows.map((r) => r.id as string),
+      );
+    });
+  }
+
+  /** Rows of one table rebuilt as the app stores them (typed columns + extra). */
+  async readRows(userId: string, table: KkTable, ids: string[]) {
+    return this.readRowsWith(this.pool, table, userId, ids);
+  }
+
+  private async readRowsWith(
+    client: Pick<PoolClient, 'query'>,
+    table: KkTable,
+    userId: string,
+    ids: string[],
+  ): Promise<Record<string, unknown>[]> {
+    if (!ids.length) return [];
+    const res = await client.query(
+      `SELECT (to_jsonb(x) - 'user_id' - 'seq' - 'extra') || x.extra AS data
+       FROM ${ident(table)} x WHERE x.user_id = $1 AND x.id = ANY($2::text[])`,
+      [userId, ids],
+    );
+    return res.rows.map((r) => r.data);
+  }
+
   private async versions(client: PoolClient, table: KkTable, userId: string, ids: string[]) {
     const res = await client.query(
       `SELECT id, updated_at, updated_by FROM ${ident(table)} WHERE user_id = $1 AND id = ANY($2::text[])`,
@@ -270,16 +359,21 @@ export class SyncService {
     const [state, counts] = await Promise.all([
       this.pool.query('SELECT last_seq, updated_at FROM sync_state WHERE user_id = $1', [userId]),
       this.pool.query(
-        `SELECT sum(n)::bigint AS n FROM (${KK_TABLE_NAMES.map(
-          (t) => `SELECT count(*) AS n FROM ${ident(t)} WHERE user_id = $1`,
-        ).join(' UNION ALL ')}) c`,
+        KK_TABLE_NAMES.map(
+          (t) => `SELECT '${t}' AS t, count(*) AS n FROM ${ident(t)} WHERE user_id = $1`,
+        ).join(' UNION ALL '),
         [userId],
       ),
     ]);
+    // Per table too (additive), so a phone restoring the account can show
+    // real "4,820 / 7,120" progress. Counts include deleted rows, like a pull.
+    const tables: Record<string, number> = {};
+    for (const r of counts.rows) tables[r.t] = Number(r.n ?? 0);
     return {
       lastSeq: Number(state.rows[0]?.last_seq ?? 0),
-      rows: Number(counts.rows[0]?.n ?? 0),
+      rows: Object.values(tables).reduce((a, b) => a + b, 0),
       lastPushAt: state.rows[0]?.updated_at ?? null,
+      tables,
     };
   }
 

@@ -2,7 +2,9 @@
  * One-time copy: main database kk_rows / kk_sync_state -> KanakkuKit database
  * (one table per type). Keeps every row's seq and each user's last_seq, so
  * phones that already synced continue from their saved cursor. Safe to run
- * again (upserts). The main database is only read, never changed.
+ * again: a row already in the KanakkuKit database is replaced only by a newer
+ * one. The main database is only read, never changed. Check with
+ * `npm run kk:verify-copy` before dropping the main tables (migration 0019).
  *
  * Run: npm run kk:copy-from-kk-rows
  */
@@ -21,10 +23,8 @@ const BATCH = 200;
 async function main() {
   const kkCfg = kkPoolConfig(true);
   if (!kkCfg) throw new Error('KK_DB_* is not set');
-  const source = new Client({
-    ...connectionOptions,
-    ssl: connectionOptions.ssl ?? { rejectUnauthorized: false },
-  });
+  // Same settings as `npm run migration:run` (SSL only in production).
+  const source = new Client(connectionOptions);
   const kk = new Client(kkCfg);
   await source.connect();
   await kk.connect();
@@ -92,7 +92,11 @@ async function main() {
               ') VALUES (' +
               placeholders +
               ') ON CONFLICT (user_id, id) DO UPDATE SET ' +
-              updates,
+              updates +
+              // Never replace a newer row (edited in the KanakkuKit database since).
+              ' WHERE ' +
+              ident(table) +
+              '.updated_at < EXCLUDED.updated_at',
             vals,
           );
           copied++;

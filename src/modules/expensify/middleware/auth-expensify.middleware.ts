@@ -48,7 +48,7 @@ export class AuthExpensifyMiddleware implements NestMiddleware {
   }
 
   private async tryOwnJwt(token: string) {
-    let payload: { exp_us_id?: string };
+    let payload: { exp_us_id?: string; sid?: string };
     try {
       payload = await this.jwtService.verifyAsync(token, {
         secret: this.config.get('EXPENSIFY_JWT_ACCESS_SECRET'),
@@ -58,6 +58,9 @@ export class AuthExpensifyMiddleware implements NestMiddleware {
       return null;
     }
     if (!payload?.exp_us_id) return null;
+    // A session id means a KanakkuKit device/web session token: KanakkuKit is
+    // a separate app with its own API, so those never work here.
+    if (payload.sid) return null;
     // Deliberately outside the try: a database error (cold start, timeout)
     // must surface as a 5xx, not a 401. As a 401 it made the app refresh a
     // perfectly valid token and then fail the retry with "401", which looked

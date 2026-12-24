@@ -30,10 +30,14 @@ export class ExpensifyUserRepository {
     });
   }
 
-  /** Case-insensitive email lookup (sign-up stores emails as typed). Oldest account first. */
+  /**
+   * Email lookup ignoring case and surrounding spaces. New accounts are stored
+   * lowercase; older ones as typed, so the stored side is lowered too. Oldest
+   * account first, should two older ones differ only in case.
+   */
   async getOneByEmailCi(email: string) {
     return await this.dbObject.db.query.expensifyUsers.findFirst({
-      where: (users) => sql`lower(${users.exp_us_email}) = ${email.toLowerCase()}`,
+      where: (users) => sql`lower(trim(${users.exp_us_email})) = ${email.trim().toLowerCase()}`,
       orderBy: (users, { asc }) => [asc(users.exp_us_created_at)],
     });
   }

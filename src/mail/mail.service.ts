@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 
-import { otpEmailTemplate, OtpEmailPurpose } from './templates/otp-email.template';
+import { EmailBrand, otpEmailTemplate, OtpEmailPurpose } from './templates/otp-email.template';
 
 @Injectable()
 export class MailService {
@@ -20,11 +20,23 @@ export class MailService {
     });
   }
 
-  async sendOtpEmail(args: { to: string; name: string; code: string; purpose: OtpEmailPurpose }) {
+  async sendOtpEmail(args: {
+    to: string;
+    name: string;
+    code: string;
+    purpose: OtpEmailPurpose;
+    /** Default 'expensify' (unchanged). KanakkuKit passes 'kanakkukit'. */
+    brand?: EmailBrand;
+  }) {
     const { subject, html, text } = otpEmailTemplate(args);
+    // Sender name per app; same sending address.
+    const fromName =
+      args.brand === 'kanakkukit'
+        ? this.config.get('KK_SMTP_FROM_NAME') || 'KanakkuKit'
+        : this.config.get('SMTP_FROM_NAME');
     try {
       await this.transporter.sendMail({
-        from: `${this.config.get('SMTP_FROM_NAME')} <${this.config.get('SMTP_FROM_EMAIL')}>`,
+        from: `${fromName} <${this.config.get('SMTP_FROM_EMAIL')}>`,
         to: args.to,
         subject,
         html,

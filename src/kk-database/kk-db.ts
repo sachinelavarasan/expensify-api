@@ -1,11 +1,21 @@
-import { Global, Injectable, Logger, Module, OnModuleDestroy } from '@nestjs/common';
+import {
+  Global,
+  Injectable,
+  Logger,
+  Module,
+  OnModuleDestroy,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool, PoolClient, PoolConfig } from 'pg';
 
+import * as kkSchema from './kk-schema';
 import { ident, KK_TABLE_NAMES } from './tables';
 
 /**
- * KanakkuKit's own Postgres database (separate Neon project), used by /v2/sync.
- * Accounts, sessions and devices still live in the main database for now.
+ * KanakkuKit's own Postgres database (separate Neon project): synced app data
+ * (/v2/sync), signed-in devices, web QR sign-in and push tokens. Accounts
+ * (exp_users) still live in the main database, shared with the Expensify app.
  *
  * Env: KK_DB_HOST, KK_DB_NAME, KK_DB_USER, KK_DB_PASSWORD, KK_DB_PORT (5432).
  * Migrations use KK_DB_HOST_UNPOOLED when set (Neon's direct host).
@@ -41,12 +51,22 @@ export class KkDb implements OnModuleDestroy {
   private readonly logger = new Logger('KkDb');
   /** Null when KK_DB_* isn't configured; sync then answers 503. */
   readonly pool: Pool | null;
+  private readonly db: NodePgDatabase<typeof kkSchema> | null;
 
   constructor() {
     const config = kkPoolConfig();
     this.pool = config ? new Pool(config) : null;
-    if (!this.pool) this.logger.warn('KK_DB_* not set: /v2/sync is unavailable');
+    if (!this.pool) {
+      this.logger.warn('KK_DB_* not set: /v2/sync, device sessions and push are unavailable');
+    }
     this.pool?.on('error', (err) => this.logger.error(`Idle client error: ${err.message}`));
+    this.db = this.pool ? drizzle(this.pool, { schema: kkSchema }) : null;
+  }
+
+  /** Drizzle on the same pool, for kk-schema.ts tables (sessions, QR, devices). */
+  get orm(): NodePgDatabase<typeof kkSchema> {
+    if (!this.db) throw new ServiceUnavailableException('KanakkuKit database not configured');
+    return this.db;
   }
 
   /** Runs fn in one transaction on one connection. */
@@ -67,9 +87,10 @@ export class KkDb implements OnModuleDestroy {
   }
 
   /**
-   * Everything stored for a user, for account deletion. Accounts live in the
-   * main database, so this can't cascade from there: callers run it after the
-   * user is deleted. Safe to call again; a no-op when not configured.
+   * Everything stored for a user, for account deletion: synced data and
+   * signed-in devices. Accounts live in the main database, so this can't
+   * cascade from there: callers run it after the user is deleted (requests
+   * from a leftover session are still refused: JwtUserGuard checks the user). Safe to call again; a no-op when not configured.
    */
   async deleteUserData(userId: string) {
     if (!this.pool) return;
@@ -78,6 +99,8 @@ export class KkDb implements OnModuleDestroy {
         await client.query(`DELETE FROM ${ident(t)} WHERE user_id = $1`, [userId]);
       }
       await client.query('DELETE FROM sync_state WHERE user_id = $1', [userId]);
+      await client.query('DELETE FROM kk_sessions WHERE kk_se_user_id = $1', [userId]);
+      await client.query('DELETE FROM kk_qr_logins WHERE kk_ql_user_id = $1', [userId]);
     });
   }
 

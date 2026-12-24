@@ -27,7 +27,7 @@ import {
   WebPasswordLoginDto,
   WebRefreshDto,
 } from './web-link.dto';
-import { ExpensifyAuthService } from '../../expensify/auth/expensify-auth.service';
+import { KkAuthService } from '../auth/kk-auth.service';
 import { GoogleIdTokenService } from '../sync/google-id-token.service';
 import { SessionService } from './session.service';
 import { WebClientGuard } from './web-client.guard';
@@ -58,7 +58,7 @@ export class WebAuthController {
   constructor(
     private readonly link: WebLinkService,
     private readonly sessions: SessionService,
-    private readonly auth: ExpensifyAuthService,
+    private readonly auth: KkAuthService,
     private readonly google: GoogleIdTokenService,
   ) {}
 
@@ -76,8 +76,8 @@ export class WebAuthController {
   async passwordLogin(@Body() dto: WebPasswordLoginDto) {
     const user = await this.auth.verifyPassword({ email: dto.email, password: dto.password });
     const { accessToken, refreshToken } = await this.sessions.create(
-      user.exp_us_id,
-      user.exp_us_email ?? '',
+      user.kk_us_id,
+      user.kk_us_email,
       'web',
       `${describeBrowser(dto.userAgent ?? '')} · email sign-in`,
     );
@@ -92,8 +92,8 @@ export class WebAuthController {
     const profile = await this.google.verify(dto.idToken);
     const user = await this.auth.findAccountForGoogleEmail(profile);
     const { accessToken, refreshToken } = await this.sessions.create(
-      user.exp_us_id,
-      user.exp_us_email ?? '',
+      user.kk_us_id,
+      user.kk_us_email,
       'web',
       `${describeBrowser(dto.userAgent ?? '')} · Google sign-in`,
     );

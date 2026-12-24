@@ -9,5 +9,6 @@ import { BackupService } from './backup.service';
   imports: [DatabaseModule],
   controllers: [BackupController],
   providers: [BackupService],
+  exports: [BackupService],
 })
 export class BackupModule {}

@@ -10,8 +10,6 @@ import {
   date,
   integer,
   primaryKey,
-  jsonb,
-  bigint,
   index,
 } from 'drizzle-orm/pg-core';
 
@@ -408,6 +406,9 @@ export const expAiSummaries = pgTable(
 
 // Local-first app installs (no user account): one row per install, keyed by
 // the app's random install id. Only used for announcement push notifications.
+// MOVED to the KanakkuKit database (src/kk-database/kk-schema.ts, as kk_devices).
+// Kept here only so the one-time copy (npm run kk:copy-sessions) can read the
+// old rows; nothing else uses it. Drop the table once the copy is confirmed.
 export const expDevices = pgTable('exp_devices', {
   exp_dv_install_id: varchar('exp_dv_install_id', { length: 64 }).primaryKey(),
   exp_dv_push_token: varchar('exp_dv_push_token', { length: 255 }).notNull(),
@@ -423,45 +424,17 @@ export const expDevices = pgTable('exp_devices', {
 
 export type SelectExpensifyDevice = InferSelectModel<typeof expDevices>;
 
-// KanakkuKit server sync (docs/SERVER_SYNC_PLAN.md in the app). The app's rows
-// are stored as they are (JSON), one row per (user, table, row id). The server
-// keeps the newer version by the app's own rule: higher updated_at wins, a tie
-// goes to the higher updated_by. kk_rw_seq orders changes per user for pulls.
-export const kkRows = pgTable(
-  'kk_rows',
-  {
-    kk_rw_user_id: uuid('kk_rw_user_id')
-      .notNull()
-      .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
-    kk_rw_table: varchar('kk_rw_table', { length: 48 }).notNull(),
-    kk_rw_row_id: varchar('kk_rw_row_id', { length: 64 }).notNull(),
-    kk_rw_data: jsonb('kk_rw_data').notNull(),
-    kk_rw_updated_at: bigint('kk_rw_updated_at', { mode: 'number' }).notNull(),
-    kk_rw_updated_by: varchar('kk_rw_updated_by', { length: 64 }).notNull().default(''),
-    kk_rw_seq: bigint('kk_rw_seq', { mode: 'number' }).notNull(),
-  },
-  (table) => ({
-    pk: primaryKey({ columns: [table.kk_rw_user_id, table.kk_rw_table, table.kk_rw_row_id] }),
-    userSeq: index('kk_rows_user_seq_idx').on(table.kk_rw_user_id, table.kk_rw_seq),
-  }),
-);
-
-// Per-user change counter; its row is locked while a push writes.
-export const kkSyncState = pgTable('kk_sync_state', {
-  kk_ss_user_id: uuid('kk_ss_user_id')
-    .primaryKey()
-    .references(() => expensifyUsers.exp_us_id, { onDelete: 'cascade' }),
-  kk_ss_last_seq: bigint('kk_ss_last_seq', { mode: 'number' }).notNull().default(0),
-  kk_ss_updated_at: timestamp('kk_ss_updated_at', { mode: 'string', withTimezone: true })
-    .notNull()
-    .default(sql`now()`),
-});
+// kk_rows / kk_sync_state: MOVED to the KanakkuKit database (src/kk-database,
+// one table per type + sync_state); dropped here by migration 0019.
 
 /**
  * KanakkuKit signed-in devices: phones (kind 'app') and browsers signed in by
  * QR (kind 'web'). Tokens carry the session id (`sid`), so "Log out" from
  * another device takes effect on the next request.
  */
+// MOVED to the KanakkuKit database (src/kk-database/kk-schema.ts, as kk_sessions).
+// Kept here only so the one-time copy (npm run kk:copy-sessions) can read the
+// old rows; nothing else uses it. Drop the table once the copy is confirmed.
 export const kkSessions = pgTable(
   'kk_sessions',
   {
@@ -491,6 +464,9 @@ export const kkSessions = pgTable(
  * poll token (kept by the web server) are never saved in plain text.
  * pending -> scanned -> approved -> consumed, or rejected; expired by time.
  */
+// MOVED to the KanakkuKit database (src/kk-database/kk-schema.ts, as kk_qr_logins).
+// Kept here only so the one-time copy (npm run kk:copy-sessions) can read the
+// old rows; nothing else uses it. Drop the table once the copy is confirmed.
 export const kkQrLogins = pgTable(
   'kk_qr_logins',
   {
@@ -514,5 +490,4 @@ export const kkQrLogins = pgTable(
   (t) => ({ expiresIdx: index('kk_qr_logins_expires_idx').on(t.kk_ql_expires_at) }),
 );
 
-export type SelectKkRow = InferSelectModel<typeof kkRows>;
 export type SelectKkSession = InferSelectModel<typeof kkSessions>;

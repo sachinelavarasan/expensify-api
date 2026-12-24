@@ -57,7 +57,10 @@ export class WebPasswordLoginDto {
   @MaxLength(256)
   password!: string;
 
-  @ApiProperty({ required: false, description: 'Browser user agent, shown in the phone’s Devices list' })
+  @ApiProperty({
+    required: false,
+    description: 'Browser user agent, shown in the phone’s Devices list',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(512)

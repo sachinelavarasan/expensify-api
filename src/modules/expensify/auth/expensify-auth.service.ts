@@ -22,6 +22,10 @@ import {
 const OTP_TTL_MINUTES = 10;
 const MAX_OTP_ATTEMPTS = 5;
 
+
+/** How emails are stored: trimmed and lowercase. */
+const normalizeEmail = (email: string) => email.trim().toLowerCase();
+
 @Injectable()
 export class ExpensifyAuthService {
   constructor(
@@ -99,8 +103,13 @@ export class ExpensifyAuthService {
   }
 
   async signup(dto: SignupDto) {
-    const existing = await this.usersRepository.getOne({ email: dto.email });
+    // Emails are matched ignoring case and stored lowercase: "Jane@Gmail.com"
+    // and "jane@gmail.com" are one account, as they already are for Google.
+    const existing = await this.usersRepository.getOneByEmailCi(dto.email);
     if (existing) {
+      if (existing.exp_us_is_deleted) {
+        throw new HttpException('This account was deleted', HttpStatus.FORBIDDEN);
+      }
       if (existing.exp_us_email_verified) {
         throw new HttpException('An account with this email already exists', HttpStatus.CONFLICT);
       }
@@ -111,7 +120,7 @@ export class ExpensifyAuthService {
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const [user] = await this.usersRepository.createUser({
       exp_us_name: dto.name,
-      exp_us_email: dto.email,
+      exp_us_email: normalizeEmail(dto.email),
       exp_us_password_hash: passwordHash,
       exp_us_email_verified: false,
     });
@@ -127,7 +136,7 @@ export class ExpensifyAuthService {
   }
 
   async verifySignupOtp(dto: VerifyOtpDto) {
-    const user = await this.usersRepository.getOne({ email: dto.email });
+    const user = await this.usersRepository.getOneByEmailCi(dto.email);
     if (!user) {
       throw new HttpException('Account not found', HttpStatus.BAD_REQUEST);
     }
@@ -136,13 +145,13 @@ export class ExpensifyAuthService {
       await this.usersRepository.markEmailVerified(user.exp_us_id);
     }
     await this.usersRepository.clearOtp(user.exp_us_id);
-    const verifiedUser = await this.usersRepository.getOne({ email: dto.email });
+    const verifiedUser = await this.usersRepository.getOne({ user_id: user.exp_us_id });
     const tokens = await this.issueTokens(verifiedUser);
     return { ...tokens, user: this.sanitizeUser(verifiedUser) };
   }
 
   async resendOtp(dto: ResendOtpDto) {
-    const user = await this.usersRepository.getOne({ email: dto.email });
+    const user = await this.usersRepository.getOneByEmailCi(dto.email);
     // Same response whether or not the account exists, so this endpoint
     // can't be used to enumerate registered emails.
     if (user) {
@@ -163,7 +172,7 @@ export class ExpensifyAuthService {
    * share them.
    */
   async verifyPassword(dto: LoginDto) {
-    const user = await this.usersRepository.getOne({ email: dto.email });
+    const user = await this.usersRepository.getOneByEmailCi(dto.email);
     if (!user) {
       throw new HttpException('Invalid email or password', HttpStatus.UNAUTHORIZED);
     }
@@ -190,7 +199,7 @@ export class ExpensifyAuthService {
   }
 
   async forgotPassword(dto: ForgotPasswordDto) {
-    const user = await this.usersRepository.getOne({ email: dto.email });
+    const user = await this.usersRepository.getOneByEmailCi(dto.email);
     if (!user) {
       throw new HttpException('No account found with this email', HttpStatus.BAD_REQUEST);
     }
@@ -199,7 +208,7 @@ export class ExpensifyAuthService {
   }
 
   async resetPassword(dto: ResetPasswordDto) {
-    const user = await this.usersRepository.getOne({ email: dto.email });
+    const user = await this.usersRepository.getOneByEmailCi(dto.email);
     if (!user) {
       throw new HttpException('Account not found', HttpStatus.BAD_REQUEST);
     }
@@ -210,7 +219,7 @@ export class ExpensifyAuthService {
     await this.usersRepository.markEmailVerified(user.exp_us_id);
     await this.usersRepository.clearOtp(user.exp_us_id);
 
-    const updatedUser = await this.usersRepository.getOne({ email: dto.email });
+    const updatedUser = await this.usersRepository.getOne({ user_id: user.exp_us_id });
     const tokens = await this.issueTokens(updatedUser);
     return { ...tokens, user: this.sanitizeUser(updatedUser) };
   }
@@ -253,7 +262,7 @@ export class ExpensifyAuthService {
     if (!user) {
       [user] = await this.usersRepository.createUser({
         exp_us_name: profile.name,
-        exp_us_email: profile.email,
+        exp_us_email: normalizeEmail(profile.email),
         exp_us_password_hash: null,
         exp_us_email_verified: true,
       });
