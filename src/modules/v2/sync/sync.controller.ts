@@ -57,7 +57,7 @@ export class SyncController {
   }
 }
 
-/** Play requires in-app account deletion. Deletes the user, then its KanakkuKit data (separate database). */
+/** Play requires in-app account deletion. Deletes KanakkuKit's data; Expensify's stays (see deleteKanakkuKitAccount). */
 @ApiTags('v2 sync')
 @ApiBearerAuth('access-token')
 @UseGuards(AppCheckGuard, InstallThrottlerGuard, JwtUserGuard)
@@ -65,14 +65,16 @@ export class SyncController {
 export class AccountV2Controller {
   constructor(private readonly expensify: ExpensifyService) {}
 
-  @ApiOperation({ summary: 'Delete the account and everything stored for it' })
+  @ApiOperation({
+    summary: 'Delete the KanakkuKit account and its synced data (Expensify data stays)',
+  })
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @HttpCode(200)
   @Post('delete')
   delete(@Req() req: AuthedRequest, @Body() dto: DeleteAccountV2Dto) {
-    // Same as v1: checks the password when the account has one, deletes the
-    // user, then its synced data in the KanakkuKit database, then stored files.
-    return this.expensify.deleteAccount(req.user.exp_us_id, dto.password ?? '');
+    // KanakkuKit only: its synced data, receipts and sessions. Expensify data
+    // stays; the shared login goes only when Expensify has nothing for it.
+    return this.expensify.deleteKanakkuKitAccount(req.user.exp_us_id, dto.password ?? '');
   }
 }
 
